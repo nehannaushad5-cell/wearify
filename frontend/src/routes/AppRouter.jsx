@@ -1,8 +1,15 @@
 import { BrowserRouter, Route, Routes } from 'react-router-dom'
+import ProtectedRoute from '../components/ProtectedRoute'
 import MainLayout from '../layouts/MainLayout'
+import DashboardPage from '../pages/DashboardPage'
+import GarmentsPage from '../pages/GarmentsPage'
 import HomePage from '../pages/HomePage'
+import LoginPage from '../pages/LoginPage'
 import NotFoundPage from '../pages/NotFoundPage'
 import PlaceholderPage from '../pages/PlaceholderPage'
+import ProfilePage from '../pages/ProfilePage'
+import RegisterPage from '../pages/RegisterPage'
+import TryOnPage from '../pages/TryOnPage'
 
 export default function AppRouter() {
   return (
@@ -10,26 +17,16 @@ export default function AppRouter() {
       <Routes>
         <Route element={<MainLayout />}>
           <Route path="/" element={<HomePage />} />
-          <Route
-            path="/try-on"
-            element={
-              <PlaceholderPage
-                eyebrow="Virtual Try-On Studio"
-                title="AI Try-On Workspace coming next."
-                description="This workspace will connect to the Flask API and FASHN VTON v1.5 virtual try-on engine so you can save your full-body profile photograph, upload any garment image, and generate realistic results."
-              />
-            }
-          />
-          <Route
-            path="/login"
-            element={
-              <PlaceholderPage
-                eyebrow="Account Access"
-                title="Sign in is arriving with Supabase Auth."
-                description="User registration, login, and saved personal photo profiles will be connected in the upcoming authentication and backend phase."
-              />
-            }
-          />
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<RegisterPage />} />
+
+          <Route element={<ProtectedRoute />}>
+            <Route path="/dashboard" element={<DashboardPage />} />
+            <Route path="/profile" element={<ProfilePage />} />
+            <Route path="/garments" element={<GarmentsPage />} />
+            <Route path="/try-on" element={<TryOnPage />} />
+          </Route>
+
           <Route
             path="/privacy"
             element={

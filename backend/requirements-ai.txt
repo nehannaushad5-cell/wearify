@@ -1,0 +1,4 @@
+# Install with --no-deps after requirements.txt so pip does not trigger
+# an opencv-contrib-python source compilation on macOS Apple Silicon:
+#   pip install --no-deps -r requirements-ai.txt
+mediapipe==0.10.21

@@ -1,6 +1,9 @@
 import { Link } from 'react-router-dom'
+import { useAuth } from '../hooks/useAuth'
 
 export default function PlaceholderPage({ eyebrow, title, description }) {
+  const { isAuthenticated } = useAuth()
+
   return (
     <section className="mx-auto max-w-4xl px-5 py-20 sm:px-8 lg:px-12 lg:py-28">
       <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/25 bg-emerald-500/8 px-3 py-1">
@@ -19,16 +22,16 @@ export default function PlaceholderPage({ eyebrow, title, description }) {
 
       <div className="mt-10 flex flex-wrap gap-4">
         <Link
-          to="/"
-          className="inline-flex items-center justify-center rounded-lg bg-midnight px-6 py-3 text-sm font-semibold text-white transition-colors duration-200 hover:bg-neutral-800"
+          to={isAuthenticated ? '/dashboard' : '/register'}
+          className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-6 py-3 text-sm font-semibold text-midnight transition-colors duration-200 hover:bg-emerald-400"
         >
-          Back to Home
+          {isAuthenticated ? 'Go to Dashboard' : 'Create Account'}
         </Link>
         <Link
-          to="/#how-it-works"
+          to="/"
           className="inline-flex items-center justify-center rounded-lg border border-border-light px-6 py-3 text-sm font-medium text-ink transition-colors duration-200 hover:border-ink/30"
         >
-          Discover How It Works
+          Back to Home
         </Link>
       </div>
     </section>

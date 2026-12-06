@@ -1,0 +1,13 @@
+# Isolated Virtual Try-On dependencies for macOS Apple Silicon (MPS + CatVTON).
+# Tested alongside requirements.txt and requirements-ai.txt (mediapipe==0.10.21, numpy>=2).
+# Install with:
+#   pip install --no-cache-dir -r requirements-vton.txt
+# Pin torch < 2.15.0 for macOS 14.5 (Sonoma): PyTorch 2.15.0's _mps_linear calls
+# -[MPSNDArray arrayViewWithShape:strides:], which requires macOS 15+ Sequoia.
+torch>=2.6.0,<2.15.0
+diffusers>=0.32.0,<1.0.0
+transformers>=4.46.0,<6.0.0
+accelerate>=1.0.0,<2.0.0
+safetensors>=0.4.5,<1.0.0
+huggingface_hub>=0.27.0,<3.0.0
+setuptools>=77.0.3,<82.0.0

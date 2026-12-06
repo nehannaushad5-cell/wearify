@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
+import { useAuth } from '../hooks/useAuth'
 
 const NAV_LINKS = [
   { label: 'Home', to: '/' },
@@ -8,9 +9,24 @@ const NAV_LINKS = [
 ]
 
 export default function Navbar() {
+  const navigate = useNavigate()
+  const { isAuthenticated, isInitializing, logout } = useAuth()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [isLoggingOut, setIsLoggingOut] = useState(false)
 
   const closeMobileMenu = () => setMobileMenuOpen(false)
+
+  const handleLogout = async () => {
+    if (isLoggingOut) return
+    setIsLoggingOut(true)
+    try {
+      await logout()
+      closeMobileMenu()
+      navigate('/login', { replace: true })
+    } finally {
+      setIsLoggingOut(false)
+    }
+  }
 
   return (
     <header className="sticky top-0 z-40 border-b border-midnight-border bg-midnight/95 backdrop-blur-md">
@@ -50,18 +66,59 @@ export default function Navbar() {
         </nav>
 
         <div className="hidden items-center gap-5 md:flex">
-          <Link
-            to="/login"
-            className="text-sm font-medium text-neutral-300 transition-colors duration-200 hover:text-white"
-          >
-            Login
-          </Link>
-          <Link
-            to="/try-on"
-            className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-midnight transition-colors duration-200 hover:bg-emerald-400"
-          >
-            Get Started
-          </Link>
+          {isInitializing ? (
+            <div className="h-9 w-36" aria-hidden="true" />
+          ) : isAuthenticated ? (
+            <>
+              <Link
+                to="/dashboard"
+                className="text-sm font-medium text-neutral-200 transition-colors duration-200 hover:text-emerald-400"
+              >
+                Dashboard
+              </Link>
+              <Link
+                to="/profile"
+                className="text-sm font-medium text-neutral-200 transition-colors duration-200 hover:text-emerald-400"
+              >
+                Profile
+              </Link>
+              <Link
+                to="/garments"
+                className="text-sm font-medium text-neutral-200 transition-colors duration-200 hover:text-emerald-400"
+              >
+                Garments
+              </Link>
+              <Link
+                to="/try-on"
+                className="text-sm font-medium text-emerald-300 transition-colors duration-200 hover:text-emerald-200"
+              >
+                Try-On Studio
+              </Link>
+              <button
+                type="button"
+                onClick={handleLogout}
+                disabled={isLoggingOut}
+                className="inline-flex items-center justify-center rounded-lg border border-midnight-border bg-midnight-card px-4 py-2 text-sm font-medium text-neutral-200 transition-colors duration-200 hover:border-emerald-500/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isLoggingOut ? 'Logging out...' : 'Logout'}
+              </button>
+            </>
+          ) : (
+            <>
+              <Link
+                to="/login"
+                className="text-sm font-medium text-neutral-300 transition-colors duration-200 hover:text-white"
+              >
+                Login
+              </Link>
+              <Link
+                to="/register"
+                className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-midnight transition-colors duration-200 hover:bg-emerald-400"
+              >
+                Get Started
+              </Link>
+            </>
+          )}
         </div>
 
         <button
@@ -96,22 +153,68 @@ export default function Navbar() {
                 {item.label}
               </Link>
             ))}
-            <div className="mt-2 flex flex-col gap-3 border-t border-midnight-border pt-4">
-              <Link
-                to="/login"
-                onClick={closeMobileMenu}
-                className="text-sm font-medium text-neutral-300 transition-colors duration-200 hover:text-white"
-              >
-                Login
-              </Link>
-              <Link
-                to="/try-on"
-                onClick={closeMobileMenu}
-                className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-midnight transition-colors duration-200 hover:bg-emerald-400"
-              >
-                Get Started
-              </Link>
-            </div>
+
+            {!isInitializing && (
+              <div className="mt-2 flex flex-col gap-3 border-t border-midnight-border pt-4">
+                {isAuthenticated ? (
+                  <>
+                    <Link
+                      to="/dashboard"
+                      onClick={closeMobileMenu}
+                      className="text-sm font-medium text-neutral-200 transition-colors duration-200 hover:text-emerald-400"
+                    >
+                      Dashboard
+                    </Link>
+                    <Link
+                      to="/profile"
+                      onClick={closeMobileMenu}
+                      className="text-sm font-medium text-neutral-200 transition-colors duration-200 hover:text-emerald-400"
+                    >
+                      Profile
+                    </Link>
+                    <Link
+                      to="/garments"
+                      onClick={closeMobileMenu}
+                      className="text-sm font-medium text-neutral-200 transition-colors duration-200 hover:text-emerald-400"
+                    >
+                      Garments
+                    </Link>
+                    <Link
+                      to="/try-on"
+                      onClick={closeMobileMenu}
+                      className="text-sm font-medium text-emerald-300 transition-colors duration-200 hover:text-emerald-200"
+                    >
+                      Try-On Studio
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      disabled={isLoggingOut}
+                      className="inline-flex items-center justify-center rounded-lg border border-midnight-border bg-midnight-card px-4 py-2.5 text-sm font-medium text-neutral-200 transition-colors duration-200 hover:border-emerald-500/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {isLoggingOut ? 'Logging out...' : 'Logout'}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <Link
+                      to="/login"
+                      onClick={closeMobileMenu}
+                      className="text-sm font-medium text-neutral-300 transition-colors duration-200 hover:text-white"
+                    >
+                      Login
+                    </Link>
+                    <Link
+                      to="/register"
+                      onClick={closeMobileMenu}
+                      className="inline-flex items-center justify-center rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-midnight transition-colors duration-200 hover:bg-emerald-400"
+                    >
+                      Get Started
+                    </Link>
+                  </>
+                )}
+              </div>
+            )}
           </nav>
         </div>
       )}

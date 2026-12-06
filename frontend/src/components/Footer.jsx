@@ -1,15 +1,27 @@
 import { Link } from 'react-router-dom'
-
-const FOOTER_LINKS = [
-  { label: 'Home', to: '/' },
-  { label: 'How It Works', to: '/#how-it-works' },
-  { label: 'Features', to: '/#features' },
-  { label: 'Login', to: '/login' },
-  { label: 'Privacy Policy', to: '/privacy' },
-  { label: 'Terms', to: '/terms' },
-]
+import { useAuth } from '../hooks/useAuth'
 
 export default function Footer() {
+  const { isAuthenticated } = useAuth()
+
+  const footerLinks = [
+    { label: 'Home', to: '/' },
+    { label: 'How It Works', to: '/#how-it-works' },
+    { label: 'Features', to: '/#features' },
+    isAuthenticated
+      ? { label: 'Dashboard', to: '/dashboard' }
+      : { label: 'Login', to: '/login' },
+    ...(isAuthenticated
+      ? [
+          { label: 'Profile', to: '/profile' },
+          { label: 'Garments', to: '/garments' },
+          { label: 'Try-On Studio', to: '/try-on' },
+        ]
+      : []),
+    { label: 'Privacy Policy', to: '/privacy' },
+    { label: 'Terms', to: '/terms' },
+  ]
+
   return (
     <footer className="border-t border-midnight-border bg-midnight text-neutral-400">
       <div className="mx-auto max-w-7xl px-5 py-12 sm:px-8 lg:px-12">
@@ -28,7 +40,7 @@ export default function Footer() {
           </div>
 
           <nav aria-label="Footer navigation" className="flex flex-wrap gap-x-7 gap-y-3">
-            {FOOTER_LINKS.map((item) => (
+            {footerLinks.map((item) => (
               <Link
                 key={item.label}
                 to={item.to}
