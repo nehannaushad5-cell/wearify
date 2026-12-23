@@ -70,6 +70,34 @@ flowchart TD
 
 ## 3. Repository & Module Map
 
+```text
+wearify/
+├── ai_engine/
+│   ├── postprocessing/identity_compositor.py  # Region-aware identity preservation compositing
+│   ├── preprocessing/                         # Validation, MediaPipe pose, garment & human parsing
+│   ├── tryon/
+│   │   ├── checkpoints.py                     # Selective manifests & 10 GiB disk-space guard
+│   │   ├── fashn_adapter.py                   # FASHN VTON v1.5 Apple MPS adapter (default)
+│   │   ├── fashn_vton/                        # MMDiT, DWPose ONNX, preprocessing, Apache-2.0 LICENSE
+│   │   ├── catvton_adapter.py                 # CatVTON fallback adapter
+│   │   └── tone_anchor.py                     # Optional garment colour anchoring (CatVTON path)
+│   ├── checkpoints/                           # Gitignored local model weights
+│   └── models/                                # Gitignored MediaPipe pose_landmarker_full.task
+├── backend/
+│   ├── app/                                   # Flask factory, models, routes, services, utils
+│   ├── tests/                                 # 10 pytest modules (85 tests)
+│   ├── config.py                              # Env-driven config & startup secret validation
+│   ├── requirements*.txt                      # Staged backend, MediaPipe, CatVTON, and FASHN deps
+│   ├── .env.example                           # Redacted environment variable template
+│   └── run.py                                 # Flask development entrypoint
+├── frontend/
+│   ├── src/                                   # React 19 + Vite 8 + Tailwind CSS 4 SPA
+│   ├── package.json
+│   └── vite.config.js                         # Proxies /api -> http://127.0.0.1:5001
+├── PROJECT_REPORT.md
+└── README.md
+```
+
 | Path | Responsibility |
 | :--- | :--- |
 | `backend/config.py` | Environment-driven config (`development`, `testing`, `production`), secret enforcement, upload limits, and VTON/FASHN defaults. |
@@ -84,6 +112,44 @@ flowchart TD
 | `ai_engine/tryon/catvton_adapter.py` | Preserved CatVTON fallback adapter (SD 1.5 inpainting UNet + FP32 VAE + attention adapter). |
 | `ai_engine/tryon/checkpoints.py` | Selective manifests, expected byte sizes, licenses, and 10 GiB free-disk safety check. |
 | `frontend/src/` | React 19 SPA with Vite `/api` proxy targeting `http://127.0.0.1:5001`. |
+
+### 3.1 Environment Variables (`backend/config.py`)
+
+| Variable | Default | Notes |
+| :--- | :--- | :--- |
+| `FLASK_ENV` | `development` | `development`, `testing`, or `production` |
+| `FLASK_DEBUG` | `0` | Debug mode (`0` or `1`; always `False` in `production`/`testing`) |
+| `PORT` | `5000` | Pass `PORT=5001` on macOS to match `frontend/vite.config.js` |
+| `SECRET_KEY` | *(required)* | App refuses to start if unset (no hardcoded default) |
+| `JWT_SECRET_KEY` | *(required)* | Separate secret for signing Bearer JWTs |
+| `JWT_ACCESS_TOKEN_EXPIRES_HOURS` | `1` | Access token lifetime in hours |
+| `DATABASE_URL` | `sqlite:///wearify_dev.db` | SQLite in dev; PostgreSQL required in `production` |
+| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Allowed frontend origins (`production` requires explicit value) |
+| `UPLOAD_FOLDER` | `instance/uploads` | Private upload storage outside static serving |
+| `MAX_IMAGE_UPLOAD_BYTES` | `10485760` | 10 MB upload limit |
+| `MAX_USER_PHOTOS` / `MAX_USER_GARMENTS` | `12` / `24` | Per-user library limits |
+| `MIN_TRYON_IMAGE_WIDTH` / `HEIGHT` | `768` / `1024` | Minimum body photograph dimensions |
+| `MIN_GARMENT_IMAGE_WIDTH` / `HEIGHT` | `512` / `512` | Minimum garment photograph dimensions |
+| `MEDIAPIPE_POSE_MODEL_PATH` | `../ai_engine/models/pose_landmarker_full.task` | Path to MediaPipe pose model |
+| `VTON_PROVIDER` | `local_fashn` (`mock` in `testing`) | `local_fashn`, `local_catvton`, `mock`, or `hosted` (stub) |
+| `VTON_DEVICE` | `mps` | `mps` or explicit `cpu` |
+| `VTON_DEFAULT_WIDTH` / `HEIGHT` | `576` / `768` | Default output resolution |
+| `VTON_DEFAULT_STEPS` / `GUIDANCE_SCALE` | `28` / `3.5` | CatVTON defaults |
+| `VTON_ENABLE_GARMENT_TONE_ANCHOR` | `1` | Optional colour refinement (skipped for `local_fashn`) |
+| `VTON_QUERY_CHUNK_SIZE` | `512` | CatVTON attention chunk size |
+| `VTON_MAX_QUEUED_JOBS_PER_USER` | `5` | Per-user FIFO queue limit |
+| `FASHN_CHECKPOINTS_DIR` | `../ai_engine/checkpoints/fashn-vton` | Local FASHN v1.5 + DWPose directory |
+| `FASHN_HUMAN_PARSER_DIR` | `../ai_engine/checkpoints/fashn-human-parser` | Local SegFormer-B4 human parser directory |
+| `FASHN_DTYPE` | `float16` | `float16` (default) or `bfloat16` override |
+| `FASHN_DEFAULT_STEPS` | `20` | Official 20-step fast preset |
+| `FASHN_DEFAULT_GUIDANCE_SCALE` | `1.5` | Official guidance scale |
+| `FASHN_TIME_SHIFT_MU` | `1.5` | Official rectified-flow shift |
+| `FASHN_SKIP_CFG_LAST_N_STEPS` | `1` | Skip CFG on final denoising step |
+| `FASHN_SEGMENTATION_FREE` | `1` | Enable segmentation-free preprocessing |
+| `FASHN_ENABLE_IDENTITY_COMPOSITING` | `1` | Enable post-inference identity compositing |
+| `CATVTON_CHECKPOINTS_DIR` | `../ai_engine/checkpoints` | Local CatVTON fallback root |
+| `HUMAN_PARSER_PROVIDER` / `DEVICE` | `segformer_fashn` (`mediapipe` in `testing`) / `cpu` | Human parsing backend and device |
+| `VTON_HOSTED_PROVIDER_NAME` / `API_URL` | `""` | Placeholder settings for unimplemented `hosted` stub |
 
 ---
 
@@ -403,4 +469,4 @@ Located under `backend/tests/` (uses isolated in-memory SQLite and mock VTON pro
 - **Model traits:** Fine prints, small buttons, and pointed collars can soften slightly; some open-front patterned shirts may render unbuttoned over an existing inner tee (observed identically in both BF16 and FP16).
 - **Schema migrations:** Add Alembic/Flask-Migrate before multi-user production deployment.
 - **Rate limiting & cleanup:** Add request rate limiting and automated periodic purging of expired `token_blocklist` rows for production hosting.
-- **Documentation assets:** Capture live UI screenshots into `docs/screenshots/` to replace the placeholders in `README.md`.
+- **UI screenshots:** Live application screenshots have not been captured into the repository yet.

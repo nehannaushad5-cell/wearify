@@ -1,170 +1,72 @@
 # Wearify
 
-AI-powered virtual clothing try-on web application built with **React**, **Flask**, **SQLAlchemy**, and **FASHN VTON v1.5** running locally on **Apple Silicon (MPS)**.
+Full-stack virtual clothing try-on web application built with React, Flask, SQLAlchemy, and FASHN VTON v1.5. Inference runs locally on Apple Silicon (MPS) with no paid APIs.
 
-Users can register securely, upload and pose-validate body photographs, manage a private wardrobe with automatic garment segmentation, generate virtual try-on previews for **upper-body**, **lower-body**, and **dress** garments, compare results side-by-side, and review try-on history.
+## Demo
 
-> For the full architecture breakdown, database schema, API reference, try-on workflow, and Apple M2 benchmark methodology, see [PROJECT_REPORT.md](PROJECT_REPORT.md).
-
----
-
-## Sample Output Showcase
-
-Below are the sample studio demo assets included in `frontend/src/assets/demo/`:
+Static studio demo assets included in `frontend/src/assets/demo/`:
 
 | Base Person | Garment | Try-On Preview |
 | :---: | :---: | :---: |
-| ![Sample profile photo](frontend/src/assets/demo/profile-photo.jpg) | ![Sample garment photo](frontend/src/assets/demo/garment-photo.jpg) | ![Sample try-on result](frontend/src/assets/demo/tryon-result.jpg) |
+| <img src="frontend/src/assets/demo/profile-photo.jpg" alt="Static demo base person photo" width="220" /> | <img src="frontend/src/assets/demo/garment-photo.jpg" alt="Static demo garment photo" width="220" /> | <img src="frontend/src/assets/demo/tryon-result.jpg" alt="Static demo try-on preview" width="220" /> |
 
-*(Images above are static demo showcase assets shipped with the frontend landing page.)*
+## Key Features
 
-### Application Screenshots (Placeholders)
+- **Auth and isolation:** Bcrypt password hashing, Bearer JWT auth, database-backed logout revocation (`token_blocklist`), and per-user ownership checks on all records and private image streams.
+- **Body photo validation:** Categorized profile photos (`full_body_front`, `side_angled`, `upper_body`) validated with image checks and MediaPipe Pose Landmarker reports.
+- **Garment wardrobe:** Six categories (`t_shirts`, `shirts`, `trousers`, `jeans`, `dresses`, `jackets`) with `auto`/`flat-lay`/`model` classification and segmented/thumbnail/mask variants.
+- **Virtual try-on studio:** Generates `upper_body`, `lower_body`, and `dresses` previews with FASHN VTON v1.5 (20 steps, CFG 1.5, `576x768`), identity-preserving compositing, Fitting Mirror and Compare views, history, and PNG download.
+- **Safe single-worker queue:** FIFO `ThreadPoolExecutor(max_workers=1)` capped at 5 queued jobs per user, startup crash recovery, and MPS memory flush/abort guards.
+- **Fallback adapter:** CatVTON (`local_catvton`) remains available behind the swappable `VTONModelAdapter` interface; `mock` is used for tests and disabled in production.
 
-Actual UI screenshots have not been captured into `docs/screenshots/` yet. Replace each placeholder below after running the app locally:
-
-| Screen | Placeholder Path | What to Capture |
-| :--- | :--- | :--- |
-| Landing & Showcase | `<!-- TODO: add docs/screenshots/home.png -->` | Hero section and how-it-works overview at `/` |
-| Auth & Dashboard | `<!-- TODO: add docs/screenshots/dashboard.png -->` | Account overview, photo/garment counts, and quick actions at `/dashboard` |
-| Profile & Pose Validation | `<!-- TODO: add docs/screenshots/profile.png -->` | Uploaded photo grid and MediaPipe `ValidationReportCard` at `/profile` |
-| Garment Wardrobe | `<!-- TODO: add docs/screenshots/garments.png -->` | Category filters, upload panel, and segmented garment previews at `/garments` |
-| Try-On Studio & Compare | `<!-- TODO: add docs/screenshots/tryon-studio.png -->` | Live progress state, sticky Fitting Mirror, and compare view at `/try-on` |
-| Try-On History | `<!-- TODO: add docs/screenshots/history.png -->` | Completed job cards, status filtering, and PNG download |
-
----
-
-## Features
-
-- **Authentication & Session Security**
-  - User registration, login, logout, and current-user lookup via Flask-JWT-Extended (`Bearer` tokens) and Bcrypt password hashing.
-  - Database-backed JWT revocation (`token_blocklist`) on logout.
-  - Strict per-user isolation on all photos, garments, try-on jobs, and streamed image files.
-- **Profile & Body Photo Validation**
-  - Profile bio and avatar upload/removal.
-  - Multi-category body photo library (`full_body_front`, `side_angled`, `upper_body`) with primary photo selection (up to `MAX_USER_PHOTOS`, default `12`).
-  - Automated image checks and MediaPipe Pose Landmarker (`pose_landmarker_full.task`) validation stored as JSON reports.
-- **Garment Wardrobe & Segmentation**
-  - Six garment categories (`t_shirts`, `shirts`, `trousers`, `jeans`, `dresses`, `jackets`) mapped automatically to `upper_body`, `lower_body`, or `dresses` regions (up to `MAX_USER_GARMENTS`, default `24`).
-  - Automatic or manual `garment_photo_type` classification (`auto`, `flat-lay`, `model`).
-  - Sync or optional async (`process_async=true`) garment preprocessing producing original, thumbnail, segmented, and mask variants.
-- **Virtual Try-On Studio**
-  - Single-worker FIFO background job queue (`ThreadPoolExecutor(max_workers=1)`) preventing concurrent MPS memory contention, capped by `VTON_MAX_QUEUED_JOBS_PER_USER` (default `5`).
-  - Automatic startup reconciliation marking leftover `queued`/`processing` jobs from prior crashes as `failed`.
-  - Primary engine: **FASHN VTON v1.5** (`local_fashn`, Apache-2.0 weights) with official 20-step fast preset (`num_inference_steps=20`, `guidance_scale=1.5`, `time_shift_mu=1.5`, `skip_cfg_last_n_steps=1`, `segmentation_free=True`, `576×768`).
-  - Fallback engine: **CatVTON** (`local_catvton`) preserved behind the swappable `VTONModelAdapter` interface, plus `mock` for automated tests (disabled in production) and an unconfigured `hosted` adapter stub.
-  - Identity-preservation masked compositing restoring face, hair, background, unoccluded hands, and unmodified clothing while keeping generated garment interiors and boundaries intact.
-  - Persisted job history, progress polling, seed tracking, runtime/memory telemetry inside `result_metadata`, and PNG download.
-- **Apple Silicon MPS Optimizations**
-  - Native `F.rms_norm` in MMDiT `QKNorm`, precomputed `complex64` RoPE embeddings, contiguous `v` before `SDPA`, and key-by-key streaming **`float16`** weight loading (with `FASHN_DTYPE=bfloat16` override).
-  - Person segmentation reuse in identity compositing and MPS-side `torch.isfinite` checks per step.
-  - Automatic MPS cache flush (`> 82%` of recommended working set) and clean abort/unload (`> 98.5%`).
-
----
-
-## Technology Stack
+## Tech Stack
 
 | Layer | Technologies |
 | :--- | :--- |
-| **Frontend** | React 19, Vite 8, React Router 7, Tailwind CSS 4, ESLint 10 |
-| **Backend** | Python 3.11+, Flask 3.1+, Flask-SQLAlchemy, Flask-JWT-Extended, Flask-Bcrypt, Flask-CORS, python-dotenv |
-| **Database** | SQLite (local development) / PostgreSQL-ready URI handling (production) |
-| **AI / Vision** | PyTorch 2.14.1 (Apple MPS), `torchvision` 0.29.1, `einops` 0.8.2, `onnxruntime` 1.32.0, `diffusers`, `transformers`, `safetensors`, `mediapipe` 0.10.21, OpenCV (`opencv-python-headless`), Pillow 11 |
-| **Models (Local)** | FASHN VTON v1.5 + DWPose ONNX, `fashn-human-parser` (SegFormer-B4), MediaPipe Pose Landmarker; optional CatVTON + SD 1.5 inpainting + SD VAE ft-mse |
-| **Testing** | pytest (85 backend/AI unit & API integration tests) |
-
----
+| Frontend | React 19, Vite 8, React Router 7, Tailwind CSS 4, ESLint 10 |
+| Backend | Python 3.11+ (tested on 3.11.7), Flask 3.1.3, Flask-SQLAlchemy 3.1.1, Flask-JWT-Extended 4.7.4, Flask-Bcrypt 1.0.1, Flask-CORS 5.0.1 |
+| Database | SQLite (development) / PostgreSQL URI support (production) |
+| AI / Vision | PyTorch 2.14.1 (MPS), torchvision 0.29.1, einops 0.8.2, onnxruntime 1.32.0, diffusers 0.43.0, transformers 5.26.0, safetensors 0.8.0, MediaPipe 0.10.21, OpenCV 4.14.0, Pillow 11.3.0 |
+| Tests | pytest 8.4.2 (85 tests) |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    U["Browser (React + Vite :5173)"] -->|"REST + Bearer JWT (/api)"| API["Flask API (:5001)"]
-    API --> AUTH["Auth & Ownership Services"]
+    FE["React + Vite (:5173)"] -->|"REST + JWT (/api)"| API["Flask API (:5001)"]
     API --> DB[("SQLite / PostgreSQL")]
-    API --> STORE["Private Upload Storage"]
-    API --> QUEUE["Single-Worker FIFO Queue"]
-    QUEUE --> REG["VTON Provider Registry"]
-    REG --> FASHN["FashnVTONLocalAdapter (default, FP16 MPS)"]
-    REG --> CAT["CatVTONLocalAdapter (fallback)"]
-    REG --> MOCK["MockVTONAdapter (tests / dev)"]
-    FASHN --> PRE["CPU: FashnHumanParser + DWPose"]
-    PRE --> DIT["MPS: MMDiT 20-Step Euler Sampling"]
-    DIT --> COMP["CPU: Identity Compositing"]
-    COMP --> STORE
+    API --> Q["FIFO Worker (max_workers=1)"]
+    Q --> VTON["FASHN v1.5 (MPS) / CatVTON"]
+    VTON --> DB
 ```
 
----
+See [PROJECT_REPORT.md](PROJECT_REPORT.md) for the full architecture diagram, database ER diagram, REST API reference, repository tree, and environment variable table.
 
-## Repository Structure
-
-```text
-wearify/
-├── ai_engine/
-│   ├── postprocessing/
-│   │   └── identity_compositor.py    # Region-aware identity preservation compositing
-│   ├── preprocessing/                # Image validation, MediaPipe pose, garment & human parsing
-│   ├── tryon/
-│   │   ├── checkpoints.py            # Selective checkpoint manifests & disk-space guard
-│   │   ├── fashn_adapter.py          # FASHN VTON v1.5 Apple MPS adapter (default)
-│   │   ├── fashn_vton/               # MMDiT, DWPose, preprocessing, Apache-2.0 LICENSE
-│   │   ├── catvton_adapter.py        # CatVTON fallback adapter
-│   │   └── tone_anchor.py            # Optional garment tone refinement (CatVTON path)
-│   ├── checkpoints/                  # Ignored by Git (downloaded locally)
-│   └── models/                       # Ignored by Git (pose_landmarker_full.task)
-├── backend/
-│   ├── app/
-│   │   ├── __init__.py               # App factory, JWT revocation, error handlers, health check
-│   │   ├── models/                   # User, TokenBlocklist, UserPhoto, Garment, TryOnJob
-│   │   ├── routes/                   # auth, profile, garments, tryon blueprints
-│   │   ├── services/                 # auth, profile, garment, storage, tryon, provider registry
-│   │   └── utils/                    # JSON envelopes & request validators
-│   ├── tests/                        # 10 pytest modules (85 tests)
-│   ├── config.py                     # Env-driven config & startup secret validation
-│   ├── requirements*.txt             # Staged backend, MediaPipe, CatVTON, and FASHN deps
-│   ├── .env.example                  # Redacted environment variable template
-│   └── run.py                        # Flask development entrypoint
-├── frontend/
-│   ├── src/
-│   │   ├── assets/demo/              # Static sample showcase images
-│   │   ├── components/               # AuthenticatedImage, Upload panels, TryOnResultPanel, etc.
-│   │   ├── context/AuthContext.jsx   # JWT session state
-│   │   ├── pages/                    # Home, Login, Register, Dashboard, Profile, Garments, TryOn
-│   │   ├── routes/AppRouter.jsx      # Route map & ProtectedRoute guard
-│   │   └── services/api.js           # API client
-│   ├── package.json
-│   └── vite.config.js                # Proxies /api -> http://127.0.0.1:5001
-├── PROJECT_REPORT.md                 # Detailed technical report
-└── README.md
-```
-
----
-
-## Local Setup
+## Quick Start
 
 ### Prerequisites
 
-- macOS Apple Silicon (tested on MacBook Air M2, 8 GB unified memory, macOS 27.2.1) for `local_fashn` MPS inference.
-- Python **3.11+** and Node.js **18+**.
-- At least **10 GiB free disk** recommended before downloading local model weights (enforced by `ai_engine/tryon/checkpoints.py`).
+- macOS on Apple Silicon (tested on MacBook Air M2, 8 GB RAM, macOS 27.2.1) for local MPS inference.
+- Python 3.11+ and Node.js `^20.19.0 || >=22.12.0` (required by Vite 8.4.1; tested on Node 24.14.1, npm 11.11.0).
+- At least 10 GiB free disk space before downloading model weights.
 
-### 1. Backend Environment & Dependencies
+### 1. Install dependencies
 
 ```bash
 cd backend
 python3 -m venv .venv
 source .venv/bin/activate
-
 pip install -r requirements.txt
 pip install --no-deps -r requirements-ai.txt
 pip install --no-cache-dir -r requirements-vton.txt
 pip install -r requirements-fashn.txt
 ```
 
-*(Installing `mediapipe==0.10.21` with `--no-deps` preserves prebuilt macOS Apple Silicon `opencv-python-headless` wheels. `requirements-vton.txt` pins `torch>=2.6.0,<2.15.0`.)*
+`mediapipe==0.10.21` uses `--no-deps` to preserve prebuilt Apple Silicon OpenCV wheels. `requirements-vton.txt` pins `torch>=2.6.0,<2.15.0`.
 
-### 2. Model Weights (Local Only, Not Committed)
+### 2. Model weights (local only, gitignored)
 
-Download the MediaPipe Pose Landmarker (`9.0 MB`):
+Download MediaPipe Pose Landmarker (9.0 MB):
 
 ```bash
 mkdir -p ../ai_engine/models
@@ -172,15 +74,12 @@ curl -fsSL -o ../ai_engine/models/pose_landmarker_full.task \
   https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task
 ```
 
-Check the local checkpoint inventory for **FASHN VTON v1.5**, **DWPose**, and **`fashn-human-parser`** (see `ai_engine/tryon/checkpoints.py` for exact filenames, expected byte sizes, and repository IDs):
+Place try-on weights under `ai_engine/checkpoints/` matching the manifests in `ai_engine/tryon/checkpoints.py`:
+- `fashn-vton/` (`model.safetensors`, `dwpose/yolox_l.onnx`, `dwpose/dw-ll_ucoco_384.onnx`)
+- `fashn-human-parser/` (`config.json`, `preprocessor_config.json`, `model.safetensors`)
+- Optional fallback: `catvton/`, `sd15-inpainting/`, `sd-vae-ft-mse/`
 
-- `ai_engine/checkpoints/fashn-vton/`: `model.safetensors`, `dwpose/yolox_l.onnx`, `dwpose/dw-ll_ucoco_384.onnx` (`fashn-ai/fashn-vton-1.5`, Apache-2.0)
-- `ai_engine/checkpoints/fashn-human-parser/`: `config.json`, `preprocessor_config.json`, `model.safetensors` (`fashn-ai/fashn-human-parser`, non-commercial license)
-- Optional fallback (`local_catvton`): `catvton/`, `sd15-inpainting/`, and `sd-vae-ft-mse/` (see `CATVTON_SELECTIVE_MANIFEST` in `ai_engine/tryon/checkpoints.py`; CatVTON weights are `cc-by-nc-sa-4.0`)
-
-### 3. Configure Environment Variables
-
-Copy the template and generate **two distinct** 64-character hex secrets locally (never commit `backend/.env` or paste real keys into issues/chats):
+### 3. Environment setup
 
 ```bash
 cp .env.example .env
@@ -188,93 +87,47 @@ python3 -c "import secrets; print(secrets.token_hex(32))"
 python3 -c "import secrets; print(secrets.token_hex(32))"
 ```
 
-Key settings in `backend/.env`:
+Set `SECRET_KEY` and `JWT_SECRET_KEY` in `backend/.env` to those two distinct values. The app refuses to start if either is missing. Defaults use `VTON_PROVIDER=local_fashn` and `FASHN_DTYPE=float16` (override with `FASHN_DTYPE=bfloat16`). See [PROJECT_REPORT.md](PROJECT_REPORT.md#31-environment-variables-backendconfigpy) for all variables.
 
-| Variable | Default | Notes |
-| :--- | :--- | :--- |
-| `SECRET_KEY` | *(required)* | App refuses to start if unset |
-| `JWT_SECRET_KEY` | *(required)* | Separate secret for signing Bearer JWTs |
-| `DATABASE_URL` | `sqlite:///wearify_dev.db` | SQLite in dev; PostgreSQL required in production |
-| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Allowed frontend origins |
-| `VTON_PROVIDER` | `local_fashn` (`mock` in tests) | `local_fashn`, `local_catvton`, `mock`, or `hosted` (stub) |
-| `VTON_DEVICE` | `mps` | Apple Silicon MPS or explicit `cpu` |
-| `FASHN_DTYPE` | `float16` | Set `bfloat16` to override back to BF16 |
-| `FASHN_DEFAULT_STEPS` | `20` | Official 20-step fast preset |
-| `FASHN_DEFAULT_GUIDANCE_SCALE` | `1.5` | Official guidance scale |
-| `FASHN_TIME_SHIFT_MU` | `1.5` | Official rectified-flow shift |
-| `VTON_MAX_QUEUED_JOBS_PER_USER` | `5` | Per-user queue cap |
-
-### 4. Start Backend & Frontend
-
-**Terminal 1 — Flask API** (uses port `5001` to match `frontend/vite.config.js` and avoid macOS AirPlay Receiver / ControlCenter on port `5000`):
+### 4. Run
 
 ```bash
+# Terminal 1 — Flask API (port 5001 matches frontend/vite.config.js)
 cd /path/to/wearify
 MPLCONFIGDIR=/tmp PORT=5001 backend/.venv/bin/python backend/run.py
-```
 
-**Terminal 2 — Vite Dev Server**:
-
-```bash
+# Terminal 2 — Vite frontend
 cd /path/to/wearify/frontend
 npm install
 npm run dev -- --host 127.0.0.1 --port 5173
 ```
 
-**Verify connectivity**:
+Check `http://127.0.0.1:5001/api/health` and `http://127.0.0.1:5173/api/health`, then open `http://127.0.0.1:5173`.
+
+The backend uses port `5001` because macOS AirPlay Receiver often occupies port `5000`.
+
+### 5. Test
 
 ```bash
-curl http://127.0.0.1:5001/api/health
-curl http://127.0.0.1:5173/api/health
-```
-
-Open `http://127.0.0.1:5173`.
-
----
-
-## Testing & Verification
-
-```bash
-# Backend unit and API integration tests (uses isolated in-memory SQLite + mock VTON)
 MPLCONFIGDIR=/tmp backend/.venv/bin/pytest backend/tests
-
-# Frontend lint and production build
 cd frontend && npm run lint && npm run build
 ```
 
-Verified result: **85 passed** in `backend/tests` (`38.86 s`).
+85 backend tests collected and passing (in-memory SQLite with mock VTON provider).
 
----
+## Performance
 
-## Measured Local Performance (Apple M2, 8 GB RAM)
+Measured sequentially on MacBook Air M2 (8 GB RAM, PyTorch 2.14.1, macOS 27.2.1), `seed=42`, 20 steps, CFG 1.5, `time_shift_mu=1.5`, `576x768`:
 
-Measured sequentially with `seed=42`, `20` steps, `CFG=1.5`, `time_shift_mu=1.5`, `skip_cfg_last_n_steps=1`, `segmentation_free=True`, `576×768` on PyTorch `2.14.1`:
-
-| Metric | Prior BF16 Baseline (`blue_tee`) | Final Paired BF16 (5 fixtures) | Final Paired FP16 (5 fixtures) |
+| Dtype | Runtime (5 fixtures) | Cold Load | Peak MPS Driver Memory |
 | :--- | ---: | ---: | ---: |
-| Total runtime per job | `499.47 s` | `443.12 – 474.07 s` | **`290.09 – 356.19 s`** |
-| Sampling time (20 steps) | `481.65 s` | `428.07 – 465.19 s` | **`274.40 – 348.24 s`** |
-| Cold load time (reused on warm jobs) | `8.34 s` | `7.12 s` | **`6.20 s`** |
-| Peak MPS driver memory | `2,950.47 MB` | `2,950.47 MB` | **`3,144.66 MB`** (`57.6%` of 5.33 GB limit) |
-| FP16 vs BF16 PSNR / Garment ΔE76 | — | reference | **`56.39 – 62.34 dB` / `0.50 – 0.76`** |
-| Non-finite (`NaN`/`Inf`) outputs | None | None | **None** |
+| `bfloat16` | 443.12 - 474.07 s | 7.12 s | 2,950.47 MB |
+| `float16` (default) | 290.09 - 356.19 s | 6.20 s | 3,144.66 MB |
 
-Runtime depends heavily on available system RAM and thermal state on an 8 GB fanless MacBook Air; closing heavy background apps before running try-on jobs helps keep inference near the lower end of the range.
+FP16 matched BF16 closely across all five fixtures (56.39-62.34 dB PSNR, 0.50-0.76 garment deltaE76, no NaN/Inf). Full per-fixture metrics, profiling breakdown, and rejected experiments are in [PROJECT_REPORT.md](PROJECT_REPORT.md#7-apple-m2-mps-optimization--acceptance-results).
 
----
+## Known Limitations, Licenses, and Security
 
-## Known Limitations
-
-- Local inference runs sequentially on one worker (~5–6 minutes per job in FP16 on M2 8 GB).
-- Some pretrained checkpoints carry non-commercial licenses (`fashn-human-parser` and CatVTON weights). Review upstream licenses before any commercial deployment.
-- Pointed collars, small buttons, and fine prints can soften slightly compared to input product photos; identity compositing leaves generated garment pixels untouched.
-- `hosted` provider is a stub returning `501 hosted_provider_not_configured`.
-- Database schema updates currently run via `db.create_all()` plus a minimal nullable-column compatibility helper rather than Alembic migrations.
-
----
-
-## Security Notes
-
-- Never commit `backend/.env`, `backend/instance/`, uploaded user photos, or generated try-on images (all are excluded via `.gitignore`).
-- `backend/config.py` refuses to start if `SECRET_KEY` or `JWT_SECRET_KEY` is missing, and disables `mock` try-on jobs when `FLASK_ENV=production`.
-- All private images are served strictly through JWT-authenticated endpoints with ownership checks and `X-Content-Type-Options: nosniff`.
+- **Limitations:** Single-worker inference takes roughly 4.8-5.9 minutes per job on 8 GB M2. Fine prints, collars, and small buttons can soften; some open-front patterned shirts render unbuttoned over an inner tee. The `hosted` provider is an unconfigured stub (`501`). Database tables initialize via `db.create_all()` (no Alembic migrations yet).
+- **Non-commercial model licenses:** `fashn-human-parser` (`nvidia-segformer-noncommercial`) and optional CatVTON weights (`cc-by-nc-sa-4.0`) are **non-commercial**. FASHN VTON v1.5 and DWPose weights are `apache-2.0`; SD 1.5 inpainting is `creativeml-openrail-m`; SD VAE ft-mse is `mit`. Review upstream licenses before any commercial use.
+- **Security:** `backend/.env`, `backend/instance/`, uploaded images, and model weights are gitignored. All private images are served only through JWT-authenticated routes with `X-Content-Type-Options: nosniff`. Never commit secrets.
