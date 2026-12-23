@@ -604,3 +604,37 @@ def test_garment_cutout_clears_trapped_sleeve_gap_and_decontaminates_edges():
     # Verify fully transparent pixels carry clean zeroed RGB without off-white studio bleed
     transparent = arr[:, :, 3] == 0
     assert np.all(arr[transparent][:, :3] == 0)
+
+
+def test_garment_cutout_preserves_white_text_inside_black_chest_graphics():
+    import numpy as np
+    from ai_engine.preprocessing.garment_processor import GarmentProcessor
+
+    # 1. Dark tee with crisp white chest banner text on white studio backdrop
+    width, height = 420, 480
+    dark_img = Image.new("RGB", (width, height), (255, 255, 255))
+    draw = ImageDraw.Draw(dark_img)
+    draw.rectangle([100, 65, 320, 420], fill=(24, 24, 28))
+    draw.polygon([(100, 65), (42, 170), (75, 195), (100, 145)], fill=(24, 24, 28))
+    draw.polygon([(320, 65), (378, 170), (345, 195), (320, 145)], fill=(24, 24, 28))
+    # Crisp white chest logo block/letters in center chest
+    draw.rectangle([165, 170, 255, 192], fill=(255, 255, 255))
+    buf_dark = BytesIO()
+    dark_img.save(buf_dark, format="PNG")
+    res_dark = GarmentProcessor().segment_garment(buf_dark.getvalue())
+    arr_dark = np.array(Image.open(BytesIO(res_dark["segmented_bytes"])).convert("RGBA"))
+    assert int(np.min(arr_dark[174:188, 170:250, 3])) == 255
+
+    # 2. Light tee with high-contrast black graphic framing white lettering
+    light_img = Image.new("RGB", (width, height), (255, 255, 255))
+    draw_l = ImageDraw.Draw(light_img)
+    draw_l.rectangle([100, 65, 320, 420], fill=(246, 246, 248))
+    draw_l.polygon([(100, 65), (42, 170), (75, 195), (100, 145)], fill=(246, 246, 248))
+    draw_l.polygon([(320, 65), (378, 170), (345, 195), (320, 145)], fill=(246, 246, 248))
+    draw_l.rectangle([140, 150, 280, 210], fill=(12, 12, 12))
+    draw_l.rectangle([165, 168, 255, 192], fill=(255, 255, 255))
+    buf_light = BytesIO()
+    light_img.save(buf_light, format="PNG")
+    res_light = GarmentProcessor().segment_garment(buf_light.getvalue())
+    arr_light = np.array(Image.open(BytesIO(res_light["segmented_bytes"])).convert("RGBA"))
+    assert int(np.min(arr_light[172:188, 170:250, 3])) == 255

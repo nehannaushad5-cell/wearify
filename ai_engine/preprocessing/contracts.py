@@ -30,18 +30,20 @@ class VTONGenerationRequest:
     """Normalized request contract consumed by any VTONModelAdapter implementation."""
 
     person_image_ref: str
-    person_mask_ref: str
+    person_mask_ref: str | None
     garment_image_ref: str
     tryon_region: str
     garment_category: str = ""
+    garment_photo_type: str = "auto"
     width: int = 576
     height: int = 768
     num_inference_steps: int = 30
-    guidance_scale: float = 2.5
+    guidance_scale: float = 3.5
     seed: int | None = None
     eta: float = 1.0
     repaint: bool = True
     output_image_ref: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)

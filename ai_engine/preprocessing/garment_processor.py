@@ -516,20 +516,61 @@ class GarmentProcessor(GarmentSegmentationHook):
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
         fg_small = cv2.morphologyEx(fg_small, cv2.MORPH_CLOSE, kernel)
         fg_small = cv2.morphologyEx(fg_small, cv2.MORPH_OPEN, kernel)
+        fg_small = self._filter_small_components(fg_small)
 
-        # Clear enclosed studio-backdrop holes (e.g. armpit/waist-sleeve gaps) after closing
+        # Compute exterior border-connected background and perimeter bay zone
+        bg_regions = (fg_small == 0).astype(np.uint8)
+        n_bg, bg_cc, bg_stats, _ = cv2.connectedComponentsWithStats(bg_regions, connectivity=4)
+        ext_bg = np.zeros_like(fg_small, dtype=np.uint8)
+        interior_holes: list[int] = []
+        if n_bg > 1:
+            border_bg_ids = set(
+                np.concatenate(
+                    [bg_cc[0, :], bg_cc[-1, :], bg_cc[:, 0], bg_cc[:, -1]]
+                ).tolist()
+            )
+            border_bg_ids.discard(0)
+            if border_bg_ids:
+                ext_bg[np.isin(bg_cc, list(border_bg_ids))] = 255
+            interior_holes = [cid for cid in range(1, n_bg) if cid not in border_bg_ids]
+
+        raw_reach = max(15, min(27, int(round(min(work_w, work_h) * 0.055))))
+        bay_reach_px = raw_reach if raw_reach % 2 == 1 else raw_reach + 1
+        near_exterior = (
+            cv2.dilate(
+                ext_bg,
+                cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (bay_reach_px, bay_reach_px)),
+            )
+            > 0
+        )
+
+        # Restore interior chest graphics/lettering (e.g. white text inside dark banners)
+        # that GrabCut misclassified as background deep inside the garment silhouette.
+        max_fill_area = work_w * work_h * 0.08
+        for cid in interior_holes:
+            if float(bg_stats[cid, cv2.CC_STAT_AREA]) <= max_fill_area:
+                hole_mask = bg_cc == cid
+                if not bool(np.any(near_exterior[hole_mask])):
+                    fg_small[hole_mask] = 255
+
+        # Clear enclosed studio-backdrop waist/sleeve bays ONLY when dominant fabric contrast is strong
+        # (use median so high-contrast logos on light shirts do not trigger hole punching)
+        # AND restrict to bays near the outer silhouette so interior white chest graphics/text stay intact.
         if np.any(fg_small > 0):
-            fg_contrast = float(np.mean(bg_dist[fg_small > 0]))
-            if fg_contrast > 25.0:
-                hole_thresh = max(flood_bg_thresh, 24.0 if fg_contrast > 45.0 else flood_bg_thresh)
+            fg_median_contrast = float(np.median(bg_dist[fg_small > 0]))
+            if fg_median_contrast > 26.0:
+                hole_thresh = max(flood_bg_thresh, 24.0 if fg_median_contrast > 45.0 else flood_bg_thresh)
                 trapped_bg = ((fg_small > 0) & (bg_dist < hole_thresh)).astype(np.uint8)
                 n_holes, h_labels, h_stats, _ = cv2.connectedComponentsWithStats(
                     trapped_bg, connectivity=8
                 )
                 max_hole_area = work_w * work_h * 0.03
                 for hid in range(1, n_holes):
-                    if float(h_stats[hid, cv2.CC_STAT_AREA]) <= max_hole_area:
-                        fg_small[h_labels == hid] = 0
+                    area = float(h_stats[hid, cv2.CC_STAT_AREA])
+                    if area <= max_hole_area:
+                        hole_mask = h_labels == hid
+                        if bool(np.any(near_exterior[hole_mask])):
+                            fg_small[hole_mask] = 0
 
         mask_full = cv2.resize(fg_small, (orig_w, orig_h), interpolation=cv2.INTER_LINEAR)
         # Slightly conservative high-res threshold trims 1px studio background rim cleanly

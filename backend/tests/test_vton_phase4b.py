@@ -93,6 +93,31 @@ def test_rgba_garment_white_compositing_prevents_background_bleed():
     assert padded.size == (192, 256)
     assert padded.getpixel((0, 0)) == (255, 255, 255)
 
+    # Pure-white foreground garment preserves pure-white CatVTON studio padding
+    white_rgba = Image.new("RGBA", (120, 120), (0, 0, 0, 0))
+    for y in range(20, 100):
+        for x in range(30, 90):
+            white_rgba.putpixel((x, y), (250, 250, 252, 255))
+    padded_white = resize_and_padding(white_rgba, (192, 256))
+    assert padded_white.getpixel((0, 0)) == (255, 255, 255)
+    assert padded_white.getpixel((96, 128)) == (250, 250, 252)
+
+
+def test_repaint_result_feathering_strictly_preserves_unmasked_pixels():
+    from ai_engine.tryon.catvton_adapter import repaint_result
+
+    person = Image.new("RGB", (64, 64), (10, 40, 90))
+    generated = Image.new("RGB", (64, 64), (240, 220, 180))
+    mask = Image.new("L", (64, 64), 0)
+    for y in range(16, 48):
+        for x in range(16, 48):
+            mask.putpixel((x, y), 255)
+
+    feathered = repaint_result(generated, person, mask, feather_px=3.5)
+    assert feathered.getpixel((8, 8)) == (10, 40, 90)
+    assert feathered.getpixel((15, 32)) == (10, 40, 90)
+    assert feathered.getpixel((32, 32)) == (240, 220, 180)
+
 
 def test_adapter_contracts_no_silent_cpu_fallback_and_sequential_cfg_parity(
     tmp_path, monkeypatch
@@ -199,6 +224,7 @@ def test_adapter_contracts_no_silent_cpu_fallback_and_sequential_cfg_parity(
             target_canvas=(64, 96),
         )
         req: VTONGenerationRequest = prepared["request"]
+        assert req.guidance_scale == 3.5
         req.num_inference_steps = 4
         req.guidance_scale = 2.5
         req.seed = 123

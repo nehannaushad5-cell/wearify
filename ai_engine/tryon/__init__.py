@@ -7,6 +7,10 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
         "ai_engine.tryon.checkpoints",
         "CATVTON_SELECTIVE_MANIFEST",
     ),
+    "FASHN_VTON_SELECTIVE_MANIFEST": (
+        "ai_engine.tryon.checkpoints",
+        "FASHN_VTON_SELECTIVE_MANIFEST",
+    ),
     "CheckpointArtifactSpec": (
         "ai_engine.tryon.checkpoints",
         "CheckpointArtifactSpec",
@@ -50,6 +54,16 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     ),
     "CatVTONConfig": ("ai_engine.tryon.catvton_adapter", "CatVTONConfig"),
     "CatVTONLocalAdapter": ("ai_engine.tryon.catvton_adapter", "CatVTONLocalAdapter"),
+    "FashnVTONConfig": ("ai_engine.tryon.fashn_adapter", "FashnVTONConfig"),
+    "FashnVTONLocalAdapter": ("ai_engine.tryon.fashn_adapter", "FashnVTONLocalAdapter"),
+    "VALID_GARMENT_PHOTO_TYPES": (
+        "ai_engine.tryon.fashn_adapter",
+        "VALID_GARMENT_PHOTO_TYPES",
+    ),
+    "detect_garment_photo_type": (
+        "ai_engine.tryon.fashn_adapter",
+        "detect_garment_photo_type",
+    ),
     "VTONAdapterError": ("ai_engine.tryon.catvton_adapter", "VTONAdapterError"),
     "VTONCheckpointMissingError": (
         "ai_engine.tryon.catvton_adapter",
@@ -57,6 +71,14 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     ),
     "VTONDeviceError": ("ai_engine.tryon.catvton_adapter", "VTONDeviceError"),
     "VTONInferenceError": ("ai_engine.tryon.catvton_adapter", "VTONInferenceError"),
+    "apply_garment_tone_anchor": (
+        "ai_engine.tryon.tone_anchor",
+        "apply_garment_tone_anchor",
+    ),
+    "refine_tryon_output_bytes": (
+        "ai_engine.tryon.tone_anchor",
+        "refine_tryon_output_bytes",
+    ),
 }
 
 __all__ = list(_LAZY_EXPORTS.keys())

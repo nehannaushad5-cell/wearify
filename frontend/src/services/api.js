@@ -293,13 +293,23 @@ export function fetchGarmentDetail(token, garmentId) {
 
 export function uploadGarment(
   token,
-  { file, category, name = '', processAsync = false, onProgress },
+  {
+    file,
+    category,
+    name = '',
+    garmentPhotoType = 'auto',
+    processAsync = false,
+    onProgress,
+  },
 ) {
   const formData = new FormData()
   formData.append('image', file)
   formData.append('category', category)
   if (name.trim()) {
     formData.append('name', name.trim())
+  }
+  if (garmentPhotoType) {
+    formData.append('garment_photo_type', garmentPhotoType)
   }
   if (processAsync) {
     formData.append('process_async', 'true')

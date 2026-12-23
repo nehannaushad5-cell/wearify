@@ -1,0 +1,5 @@
+# FASHN VTON v1.5 incremental runtime dependencies on top of requirements-vton.txt.
+# Verified alongside torch==2.14.1, transformers==5.26.0, numpy==2.4.6 on macOS arm64.
+einops==0.8.2
+onnxruntime==1.32.0
+torchvision==0.29.1

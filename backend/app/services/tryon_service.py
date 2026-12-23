@@ -5,6 +5,7 @@ from __future__ import annotations
 import atexit
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
+import inspect
 from io import BytesIO
 import os
 from pathlib import Path
@@ -33,7 +34,11 @@ from app.models.tryon_job import (  # noqa: E402
     VALID_TRYON_STATUSES,
 )
 from app.models.user_photo import VALID_PHOTO_CATEGORIES  # noqa: E402
-from app.services.garment_service import GarmentServiceError, get_owned_garment  # noqa: E402
+from app.services.garment_service import (  # noqa: E402
+    GarmentServiceError,
+    get_owned_garment,
+    normalize_garment_photo_type,
+)
 from app.services.profile_service import ProfileServiceError, get_owned_photo  # noqa: E402
 from app.services.storage_service import (  # noqa: E402
     delete_stored_file,
@@ -154,6 +159,32 @@ def _validate_positive_even8(value: Any, name: str, min_val: int = 256, max_val:
     return parsed
 
 
+def _resolve_provider_defaults(provider: str, cfg: Any) -> dict[str, Any]:
+    norm = (provider or "local_catvton").strip().lower()
+    if norm == "local_fashn":
+        return {
+            "width": 576,
+            "height": 768,
+            "num_inference_steps": int(cfg.get("FASHN_DEFAULT_STEPS", 20)),
+            "guidance_scale": float(cfg.get("FASHN_DEFAULT_GUIDANCE_SCALE", 1.5)),
+        }
+    return {
+        "width": int(cfg.get("VTON_DEFAULT_WIDTH", 576)),
+        "height": int(cfg.get("VTON_DEFAULT_HEIGHT", 768)),
+        "num_inference_steps": int(cfg.get("VTON_DEFAULT_STEPS", 28)),
+        "guidance_scale": float(cfg.get("VTON_DEFAULT_GUIDANCE_SCALE", 3.5)),
+    }
+
+
+def _resolve_garment_source_rel_path(provider: str, garment: Garment) -> str:
+    if (provider or "").strip().lower() == "local_fashn":
+        seg_method = (garment.segmentation_metadata or {}).get("segmentation_method")
+        if seg_method == "alpha_channel_preserved" and garment.segmented_storage_path:
+            return garment.segmented_storage_path
+        return garment.storage_path
+    return garment.segmented_storage_path or garment.storage_path
+
+
 def _validate_tryon_parameters(payload: dict[str, Any]) -> dict[str, Any]:
     photo_id = payload.get("photo_id")
     garment_id = payload.get("garment_id")
@@ -185,8 +216,22 @@ def _validate_tryon_parameters(payload: dict[str, Any]) -> dict[str, Any]:
             code="mock_disabled_in_production",
             message="Mock virtual try-on results are disabled in production mode.",
             status_code=400,
-            details={"provider": "Select 'local_catvton' or configure a hosted provider."},
+            details={"provider": "Select 'local_fashn', 'local_catvton', or configure a hosted provider."},
         )
+
+    defaults = _resolve_provider_defaults(provider, current_app.config)
+
+    raw_photo_type = payload.get("garment_photo_type")
+    garment_photo_type: str | None = None
+    if raw_photo_type is not None and str(raw_photo_type).strip() != "":
+        garment_photo_type, pt_err = normalize_garment_photo_type(raw_photo_type)
+        if pt_err or garment_photo_type is None:
+            raise TryOnServiceError(
+                code="validation_error",
+                message=pt_err or "Invalid garment_photo_type.",
+                status_code=400,
+                details={"garment_photo_type": pt_err or "Invalid garment_photo_type."},
+            )
 
     raw_region = payload.get("tryon_region")
     tryon_region: str | None = None
@@ -201,15 +246,17 @@ def _validate_tryon_parameters(payload: dict[str, Any]) -> dict[str, Any]:
         tryon_region = raw_region.strip().lower()
 
     width = _validate_positive_even8(
-        payload.get("width", current_app.config.get("VTON_DEFAULT_WIDTH", 576)),
+        payload.get("width", defaults["width"]),
         "width",
     )
     height = _validate_positive_even8(
-        payload.get("height", current_app.config.get("VTON_DEFAULT_HEIGHT", 768)),
+        payload.get("height", defaults["height"]),
         "height",
     )
 
-    raw_steps = payload.get("num_inference_steps", current_app.config.get("VTON_DEFAULT_STEPS", 28))
+    raw_steps = payload.get("num_inference_steps")
+    if raw_steps is None or raw_steps == "":
+        raw_steps = defaults["num_inference_steps"]
     try:
         steps = int(raw_steps)
     except (TypeError, ValueError) as exc:
@@ -227,9 +274,9 @@ def _validate_tryon_parameters(payload: dict[str, Any]) -> dict[str, Any]:
             details={"num_inference_steps": "Must be between 1 and 60."},
         )
 
-    raw_guidance = payload.get(
-        "guidance_scale", current_app.config.get("VTON_DEFAULT_GUIDANCE_SCALE", 2.5)
-    )
+    raw_guidance = payload.get("guidance_scale")
+    if raw_guidance is None or raw_guidance == "":
+        raw_guidance = defaults["guidance_scale"]
     try:
         guidance = float(raw_guidance)
     except (TypeError, ValueError) as exc:
@@ -271,6 +318,7 @@ def _validate_tryon_parameters(payload: dict[str, Any]) -> dict[str, Any]:
         "photo_id": photo_id.strip(),
         "garment_id": garment_id.strip(),
         "provider": provider,
+        "garment_photo_type": garment_photo_type,
         "tryon_region": tryon_region,
         "width": width,
         "height": height,
@@ -373,6 +421,17 @@ def _generate_mask_bytes_for_job(
     garment: Garment,
     person_abs_path: str,
 ) -> tuple[bytes, dict[str, Any]]:
+    if job.provider == "local_fashn":
+        return (
+            b"",
+            {
+                "method": "fashn_native_segmentation_free",
+                "semantic_parsing": True,
+                "experimental": False,
+                "tryon_region": job.tryon_region,
+            },
+        )
+
     if job.provider == "mock":
         return (
             _build_mock_agnostic_mask_bytes(
@@ -470,6 +529,60 @@ def _generate_mask_bytes_for_job(
     )
 
 
+def _refine_output_garment_tone_if_enabled(
+    *,
+    app,
+    job: TryOnJob,
+    output_image_bytes: bytes,
+    garment_abs_path: str,
+    mask_abs_path: str,
+) -> tuple[bytes, dict[str, Any]]:
+    """Run SegFormer-scoped garment-only tonal anchoring after VTON synthesis."""
+    if job.provider == "local_fashn":
+        return output_image_bytes, {
+            "applied": False,
+            "reason": "skipped_for_fashn_native_color",
+        }
+
+    if not app.config.get("VTON_ENABLE_GARMENT_TONE_ANCHOR", True):
+        return output_image_bytes, {"applied": False, "reason": "disabled_by_config"}
+
+    if job.provider == "mock" and not app.config.get("VTON_TONE_ANCHOR_ON_MOCK", False):
+        return output_image_bytes, {"applied": False, "reason": "skipped_for_mock_provider"}
+
+    parser_provider = str(
+        app.config.get("HUMAN_PARSER_PROVIDER", "segformer_fashn")
+    ).strip().lower()
+    if parser_provider != "segformer_fashn":
+        return output_image_bytes, {
+            "applied": False,
+            "reason": f"human_parser_{parser_provider}",
+        }
+
+    from ai_engine.preprocessing.human_parser import (
+        HumanParserConfig,
+        SegFormerHumanParser,
+    )
+    from ai_engine.tryon.tone_anchor import refine_tryon_output_bytes
+
+    parser = SegFormerHumanParser(
+        HumanParserConfig(
+            checkpoint_dir=app.config.get("FASHN_HUMAN_PARSER_DIR"),
+            device=str(app.config.get("HUMAN_PARSER_DEVICE", "cpu")),
+        )
+    )
+    try:
+        return refine_tryon_output_bytes(
+            output_image_bytes,
+            garment_image_ref=garment_abs_path,
+            person_mask_ref=mask_abs_path,
+            parser=parser,
+            tryon_region=job.tryon_region,
+        )
+    finally:
+        parser.close()
+
+
 def _execute_tryon_job_worker(app, job_id: str) -> None:
     """Single-worker background task executing one try-on job safely end-to-end."""
     with app.app_context():
@@ -522,7 +635,7 @@ def _execute_tryon_job_worker(app, job_id: str) -> None:
                 )
 
             person_abs_path = resolve_safe_storage_path(photo.storage_path)
-            garment_rel = garment.segmented_storage_path or garment.storage_path
+            garment_rel = _resolve_garment_source_rel_path(job.provider, garment)
             garment_abs_path = resolve_safe_storage_path(garment_rel)
 
             if not os.path.isfile(person_abs_path) or not os.path.isfile(garment_abs_path):
@@ -535,7 +648,11 @@ def _execute_tryon_job_worker(app, job_id: str) -> None:
             adapter = _select_adapter_for_job(app, job)
             job.model_name = adapter.model_name
             job.progress = 15
-            job.status_message = "Generating garment replacement mask."
+            job.status_message = (
+                "Preparing pose & semantic inputs."
+                if job.provider == "local_fashn"
+                else "Generating garment replacement mask."
+            )
             db.session.commit()
             last_progress = 15
 
@@ -546,19 +663,29 @@ def _execute_tryon_job_worker(app, job_id: str) -> None:
                 garment=garment,
                 person_abs_path=person_abs_path,
             )
-            mask_rel_path = save_user_image(
-                user_id=job.user_id,
-                image_bytes=mask_bytes,
-                extension="png",
-                prefix="tryon_mask",
-                subdir="tryons",
-            )
-            mask_abs_path = resolve_safe_storage_path(mask_rel_path)
+            if mask_bytes:
+                mask_rel_path = save_user_image(
+                    user_id=job.user_id,
+                    image_bytes=mask_bytes,
+                    extension="png",
+                    prefix="tryon_mask",
+                    subdir="tryons",
+                )
+                mask_abs_path: str | None = resolve_safe_storage_path(mask_rel_path)
+            else:
+                mask_rel_path = None
+                mask_abs_path = None
             job.mask_storage_path = mask_rel_path
             job.progress = 25
             job.status_message = "Running virtual try-on synthesis."
             db.session.commit()
             last_progress = 25
+
+            requested_photo_type = (
+                (job.result_metadata or {}).get("garment_photo_type_requested")
+                or (garment.segmentation_metadata or {}).get("garment_photo_type")
+                or "auto"
+            )
 
             artifact = PreprocessingArtifact(
                 photo_id=photo.id,
@@ -576,21 +703,32 @@ def _execute_tryon_job_worker(app, job_id: str) -> None:
                 metadata={
                     "tryon_region": job.tryon_region,
                     "garment_category": garment.category,
+                    "garment_photo_type": requested_photo_type,
                     "human_parsing": mask_metadata,
                 },
             )
+            prep_kwargs: dict[str, Any] = {
+                "garment_mask_ref": artifact.garment_mask_ref,
+                "garment_category": garment.category,
+                "tryon_region": job.tryon_region,
+                "target_canvas": (job.width, job.height),
+            }
+            prep_sig = inspect.signature(adapter.prepare_inputs).parameters
+            if "garment_photo_type" in prep_sig or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in prep_sig.values()
+            ):
+                prep_kwargs["garment_photo_type"] = requested_photo_type
             prepared = adapter.prepare_inputs(
                 artifact,
                 garment_abs_path,
-                garment_mask_ref=artifact.garment_mask_ref,
-                garment_category=garment.category,
-                tryon_region=job.tryon_region,
-                target_canvas=(job.width, job.height),
+                **prep_kwargs,
             )
             request_obj = prepared["request"]
             request_obj.num_inference_steps = job.num_inference_steps
             request_obj.guidance_scale = job.guidance_scale
             request_obj.seed = job.seed
+            if hasattr(request_obj, "garment_photo_type"):
+                request_obj.garment_photo_type = requested_photo_type
 
             def _on_progress(step: int, total: int) -> None:
                 nonlocal last_progress
@@ -614,9 +752,31 @@ def _execute_tryon_job_worker(app, job_id: str) -> None:
 
             result = adapter.generate(request_obj, progress_callback=_on_progress)
 
+            try:
+                db.session.execute(
+                    sa.update(TryOnJob)
+                    .where(TryOnJob.id == job_id)
+                    .values(
+                        progress=94,
+                        status_message="Refining garment colour fidelity.",
+                        updated_at=datetime.now(timezone.utc),
+                    )
+                )
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+
+            final_output_bytes, tone_anchor_meta = _refine_output_garment_tone_if_enabled(
+                app=app,
+                job=job,
+                output_image_bytes=result.output_image_bytes,
+                garment_abs_path=garment_abs_path,
+                mask_abs_path=mask_abs_path,
+            )
+
             output_rel_path = save_user_image(
                 user_id=job.user_id,
-                image_bytes=result.output_image_bytes,
+                image_bytes=final_output_bytes,
                 extension="png",
                 prefix="tryon",
                 subdir="tryons",
@@ -626,12 +786,21 @@ def _execute_tryon_job_worker(app, job_id: str) -> None:
             if job is not None:
                 job.output_storage_path = output_rel_path
                 job.model_name = result.model_name
+                job.width = int(result.width)
+                job.height = int(result.height)
+                if job.seed is None and isinstance((result.metadata or {}).get("seed"), int):
+                    job.seed = int(result.metadata["seed"])
                 job.status = "completed"
                 job.progress = 100
                 job.status_message = "Virtual try-on completed successfully."
                 job.inference_time_ms = result.inference_time_ms
                 combined_metadata = dict(result.metadata or {})
                 combined_metadata["human_parsing"] = mask_metadata
+                combined_metadata["tone_anchor"] = tone_anchor_meta
+                combined_metadata["model_load_time_ms"] = result.model_load_time_ms
+                combined_metadata["peak_memory_mb"] = result.peak_memory_mb
+                combined_metadata["mps_allocated_mb"] = result.mps_allocated_mb
+                combined_metadata["device"] = result.device
                 job.result_metadata = combined_metadata
                 job.error_code = None
                 job.error_message = None
@@ -692,7 +861,7 @@ def create_tryon_job(
     # Verify source image files exist safely inside private storage before queueing
     try:
         person_abs = resolve_safe_storage_path(photo.storage_path)
-        garment_rel = garment.segmented_storage_path or garment.storage_path
+        garment_rel = _resolve_garment_source_rel_path(params["provider"], garment)
         garment_abs = resolve_safe_storage_path(garment_rel)
     except ValueError as exc:
         raise TryOnServiceError(
@@ -713,7 +882,7 @@ def create_tryon_job(
             code="hosted_provider_not_configured",
             message=(
                 "Hosted GPU virtual try-on provider is not configured in this environment. "
-                "Select 'local_catvton' or 'mock'."
+                "Select 'local_fashn', 'local_catvton', or 'mock'."
             ),
             status_code=501,
         )
@@ -735,6 +904,12 @@ def create_tryon_job(
             status_code=429,
         )
 
+    resolved_photo_type = (
+        params["garment_photo_type"]
+        or (garment.segmentation_metadata or {}).get("garment_photo_type")
+        or "auto"
+    )
+
     job = TryOnJob(
         user_id=user.id,
         user_photo_id=photo.id,
@@ -749,6 +924,7 @@ def create_tryon_job(
         num_inference_steps=params["num_inference_steps"],
         guidance_scale=params["guidance_scale"],
         seed=params["seed"],
+        result_metadata={"garment_photo_type_requested": resolved_photo_type},
     )
     db.session.add(job)
     db.session.commit()
@@ -843,6 +1019,11 @@ def list_user_tryon_history(
         "counts_by_status": counts_by_status,
         "default_provider": str(current_app.config.get("VTON_PROVIDER", "local_catvton")),
         "allow_mock_provider": current_app.config.get("ENV_NAME") != "production",
+        "provider_defaults": {
+            "local_fashn": _resolve_provider_defaults("local_fashn", current_app.config),
+            "local_catvton": _resolve_provider_defaults("local_catvton", current_app.config),
+            "mock": _resolve_provider_defaults("mock", current_app.config),
+        },
     }
     return jobs, summary
 

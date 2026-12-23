@@ -536,3 +536,178 @@ def test_production_disallows_mock_provider_and_history_records_complete_metadat
     assert job["result_url"] == f"/api/tryon/{job_id}/result"
     assert job["status"] == "completed"
     assert job["created_at"] is not None
+
+
+def test_logout_login_persistence_and_cross_user_media_isolation(client):
+    reg_a = client.post(
+        "/api/auth/register",
+        json={
+            "username": "alice_7b",
+            "email": "alice7b@wearify.ai",
+            "password": "Password123!",
+        },
+    )
+    assert reg_a.status_code == 201
+    token_a = reg_a.get_json()["data"]["access_token"]
+    headers_a = {"Authorization": f"Bearer {token_a}"}
+
+    photo_id = _upload_demo_photo(client, headers_a)
+    garment_id = _upload_demo_garment(client, headers_a, category="T-Shirts")
+
+    submit = client.post(
+        "/api/tryon",
+        headers=headers_a,
+        json={
+            "photo_id": photo_id,
+            "garment_id": garment_id,
+            "tryon_region": "upper_body",
+            "num_inference_steps": 20,
+            "seed": 42,
+        },
+    )
+    assert submit.status_code == 202
+    job_id = submit.get_json()["data"]["job"]["id"]
+    wait_for_pending_tryon_jobs(timeout=15.0)
+
+    # Logout must revoke active JWT immediately
+    logout_resp = client.post("/api/auth/logout", headers=headers_a)
+    assert logout_resp.status_code == 200
+    assert client.get("/api/tryon/history", headers=headers_a).status_code == 401
+    assert client.get(f"/api/tryon/{job_id}/result", headers=headers_a).status_code == 401
+
+    # Re-login preserves history and serves all protected image assets cleanly
+    login_a = client.post(
+        "/api/auth/login",
+        json={"email": "alice7b@wearify.ai", "password": "Password123!"},
+    )
+    assert login_a.status_code == 200
+    new_headers_a = {"Authorization": f"Bearer {login_a.get_json()['data']['access_token']}"}
+    hist_a = client.get("/api/tryon/history", headers=new_headers_a)
+    assert hist_a.status_code == 200
+    jobs_a = hist_a.get_json()["data"]["jobs"]
+    assert len(jobs_a) == 1
+    persisted = jobs_a[0]
+    assert persisted["id"] == job_id
+    assert persisted["quality_preset"] == "balanced"
+    assert persisted["tryon_region"] == "upper_body"
+    assert persisted["created_at"] is not None
+
+    for asset_url in (
+        persisted["person_image_url"],
+        persisted["garment_image_url"],
+        persisted["garment_segmented_url"],
+        persisted["result_url"],
+    ):
+        assert asset_url
+        asset_resp = client.get(asset_url, headers=new_headers_a)
+        assert asset_resp.status_code == 200
+
+    # Isolated User B cannot list or fetch any of User A's try-on images or source files
+    headers_b = _create_user_and_headers(
+        client, username="bob_7b", email="bob7b@wearify.ai", password="Password123!"
+    )
+    hist_b = client.get("/api/tryon/history", headers=headers_b)
+    assert hist_b.status_code == 200
+    assert hist_b.get_json()["data"]["jobs"] == []
+    assert client.get(f"/api/tryon/{job_id}", headers=headers_b).status_code == 404
+    assert client.get(f"/api/tryon/{job_id}/result", headers=headers_b).status_code == 404
+    assert client.get(persisted["person_image_url"], headers=headers_b).status_code == 404
+    assert client.get(persisted["garment_image_url"], headers=headers_b).status_code == 404
+
+
+def test_invalid_inputs_missing_source_file_and_worker_recovery(client, app):
+    headers = _create_user_and_headers(
+        client, username="edge_7b", email="edge7b@wearify.ai", password="Password123!"
+    )
+    photo_id = _upload_demo_photo(client, headers)
+    garment_id = _upload_demo_garment(client, headers, category="Jackets")
+
+    # Parameter boundary checks
+    assert client.post("/api/tryon", headers=headers, data="not-json").status_code == 400
+    bad_seed = client.post(
+        "/api/tryon",
+        headers=headers,
+        json={"photo_id": photo_id, "garment_id": garment_id, "seed": -5},
+    )
+    assert bad_seed.status_code == 400
+    bad_steps = client.post(
+        "/api/tryon",
+        headers=headers,
+        json={"photo_id": photo_id, "garment_id": garment_id, "num_inference_steps": 120},
+    )
+    assert bad_steps.status_code == 400
+    bad_guidance = client.post(
+        "/api/tryon",
+        headers=headers,
+        json={"photo_id": photo_id, "garment_id": garment_id, "guidance_scale": 25.0},
+    )
+    assert bad_guidance.status_code == 400
+
+    # Simulate missing file on disk mid-flight / before worker finishes
+    with app.app_context():
+        db_garment = db.session.get(Garment, garment_id)
+        seg_rel = db_garment.segmented_storage_path
+        orig_rel = db_garment.storage_path
+        from app.services.storage_service import resolve_safe_storage_path
+
+        if seg_rel and os.path.isfile(resolve_safe_storage_path(seg_rel)):
+            os.remove(resolve_safe_storage_path(seg_rel))
+        if os.path.isfile(resolve_safe_storage_path(orig_rel)):
+            os.remove(resolve_safe_storage_path(orig_rel))
+
+    missing_submit = client.post(
+        "/api/tryon",
+        headers=headers,
+        json={"photo_id": photo_id, "garment_id": garment_id},
+    )
+    assert missing_submit.status_code == 404
+    assert missing_submit.get_json()["error"]["code"] == "source_file_missing"
+
+    # Subsequent valid garment upload & job continues running cleanly on the same worker
+    garment_ok = _upload_demo_garment(client, headers, category="Shirts")
+    ok_submit = client.post(
+        "/api/tryon",
+        headers=headers,
+        json={"photo_id": photo_id, "garment_id": garment_ok, "num_inference_steps": 14},
+    )
+    assert ok_submit.status_code == 202
+    wait_for_pending_tryon_jobs(timeout=15.0)
+    ok_detail = client.get(f"/api/tryon/{ok_submit.get_json()['data']['job']['id']}", headers=headers)
+    assert ok_detail.status_code == 200
+    assert ok_detail.get_json()["data"]["job"]["status"] == "completed"
+
+
+def test_guidance_scale_default_is_3_5_and_supports_override(client):
+    headers = _create_user_and_headers(
+        client, username="cfg_user", email="cfg@wearify.ai", password="Password123!"
+    )
+    photo_id = _upload_demo_photo(client, headers)
+    garment_id = _upload_demo_garment(client, headers, category="T-Shirts")
+
+    default_resp = client.post(
+        "/api/tryon",
+        headers=headers,
+        json={"photo_id": photo_id, "garment_id": garment_id},
+    )
+    assert default_resp.status_code == 202
+    default_job_id = default_resp.get_json()["data"]["job"]["id"]
+    wait_for_pending_tryon_jobs(timeout=15.0)
+
+    default_detail = client.get(f"/api/tryon/{default_job_id}", headers=headers)
+    assert default_detail.status_code == 200
+    assert default_detail.get_json()["data"]["job"]["guidance_scale"] == pytest.approx(3.5)
+
+    override_resp = client.post(
+        "/api/tryon",
+        headers=headers,
+        json={"photo_id": photo_id, "garment_id": garment_id, "guidance_scale": 2.5},
+    )
+    assert override_resp.status_code == 202
+    override_job_id = override_resp.get_json()["data"]["job"]["id"]
+    wait_for_pending_tryon_jobs(timeout=15.0)
+
+    override_detail = client.get(f"/api/tryon/{override_job_id}", headers=headers)
+    assert override_detail.status_code == 200
+    override_job = override_detail.get_json()["data"]["job"]
+    assert override_job["guidance_scale"] == pytest.approx(2.5)
+    assert override_job["result_metadata"]["guidance_scale"] == pytest.approx(2.5)

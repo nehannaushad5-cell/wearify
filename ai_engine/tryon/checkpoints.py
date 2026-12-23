@@ -160,6 +160,39 @@ HUMAN_PARSER_SELECTIVE_MANIFEST: tuple[CheckpointArtifactSpec, ...] = (
     ),
 )
 
+FASHN_VTON_SELECTIVE_MANIFEST: tuple[CheckpointArtifactSpec, ...] = (
+    CheckpointArtifactSpec(
+        component="fashn_vton_weights",
+        repo_id="fashn-ai/fashn-vton-1.5",
+        revision="main",
+        filename="model.safetensors",
+        local_subdir="fashn-vton",
+        expected_bytes=1_943_668_048,
+        license_id="apache-2.0",
+        notes="FASHN VTON v1.5 BF16 pixel-space MMDiT weights (~1.81 GiB).",
+    ),
+    CheckpointArtifactSpec(
+        component="fashn_dwpose_yolox",
+        repo_id="fashn-ai/fashn-vton-1.5",
+        revision="main",
+        filename="dwpose/yolox_l.onnx",
+        local_subdir="fashn-vton",
+        expected_bytes=216_746_733,
+        license_id="apache-2.0",
+        notes="DWPose YOLOX-L human detector ONNX weights (~206.7 MiB).",
+    ),
+    CheckpointArtifactSpec(
+        component="fashn_dwpose_pose",
+        repo_id="fashn-ai/fashn-vton-1.5",
+        revision="main",
+        filename="dwpose/dw-ll_ucoco_384.onnx",
+        local_subdir="fashn-vton",
+        expected_bytes=134_399_116,
+        license_id="apache-2.0",
+        notes="DWPose wholebody keypoint ONNX weights (~128.2 MiB).",
+    ),
+)
+
 
 @dataclass(frozen=True, slots=True)
 class DiskSpaceReport:
@@ -499,7 +532,7 @@ def _main() -> int:
     )
     parser.add_argument(
         "--component",
-        choices=("catvton", "human-parser", "all"),
+        choices=("catvton", "human-parser", "fashn", "all"),
         default="catvton",
         help="Checkpoint manifest subset to inspect or download (default: catvton).",
     )
@@ -529,8 +562,14 @@ def _main() -> int:
         selected_manifest = CATVTON_SELECTIVE_MANIFEST
     elif args.component == "human-parser":
         selected_manifest = HUMAN_PARSER_SELECTIVE_MANIFEST
+    elif args.component == "fashn":
+        selected_manifest = FASHN_VTON_SELECTIVE_MANIFEST
     else:
-        selected_manifest = CATVTON_SELECTIVE_MANIFEST + HUMAN_PARSER_SELECTIVE_MANIFEST
+        selected_manifest = (
+            CATVTON_SELECTIVE_MANIFEST
+            + HUMAN_PARSER_SELECTIVE_MANIFEST
+            + FASHN_VTON_SELECTIVE_MANIFEST
+        )
 
     if not args.download:
         output = download_selective_checkpoints(

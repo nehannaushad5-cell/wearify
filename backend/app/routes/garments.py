@@ -78,6 +78,7 @@ def create_garment():
 
     raw_category = request.form.get("category")
     raw_name = request.form.get("name")
+    raw_photo_type = request.form.get("garment_photo_type")
     raw_async = (
         request.form.get("process_async")
         or request.args.get("process_async")
@@ -92,6 +93,7 @@ def create_garment():
             file_storage=file_storage,
             raw_category=raw_category,
             raw_name=raw_name,
+            raw_photo_type=raw_photo_type,
             process_async=process_async,
         )
     except GarmentServiceError as exc:

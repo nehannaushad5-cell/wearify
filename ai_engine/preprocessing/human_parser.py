@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import gc
 from io import BytesIO
+import math
 import os
 from pathlib import Path
 import threading
@@ -104,6 +105,119 @@ def _mask_for_labels(label_map: np.ndarray, labels: tuple[str, ...]) -> np.ndarr
     return mask
 
 
+def _build_waist_split_curve(
+    width: int,
+    height: int,
+    *,
+    waist_y: int,
+    torso_h: int,
+    shoulder_w: float,
+    lh: tuple[int, int] | None,
+    rh: tuple[int, int] | None,
+) -> np.ndarray:
+    """Compute a softly contoured waist hemline curve across x-coordinates.
+
+    Replaces ruler-flat horizontal row cuts with a slight natural curve aligned
+    to detected hip tilt so draped dresses or tunics blend without a hard shelf.
+    """
+    x_coords = np.arange(width, dtype=np.float32)
+    if lh is not None and rh is not None:
+        mid_x = 0.5 * float(lh[0] + rh[0])
+        mid_y = 0.5 * float(lh[1] + rh[1])
+        dx = float(rh[0] - lh[0])
+        slope = float(np.clip((rh[1] - lh[1]) / dx, -0.18, 0.18)) if abs(dx) >= 16.0 else 0.0
+        half_span = max(shoulder_w * 0.55, abs(dx) * 0.55, 24.0)
+    else:
+        mid_x = 0.5 * float(width)
+        mid_y = float(waist_y)
+        slope = 0.0
+        half_span = max(shoulder_w * 0.65, width * 0.22, 24.0)
+
+    t = np.clip((x_coords - mid_x) / half_span, -1.0, 1.0)
+    cosine_blend = np.cos(0.5 * np.pi * t)
+    curve = float(torso_h) * (0.035 * cosine_blend - 0.015 * (1.0 - cosine_blend))
+    y_line = np.clip(np.rint(mid_y + slope * (x_coords - mid_x) + curve), 1, height - 1)
+    return y_line.astype(np.int32)[None, :]
+
+
+def _fill_enclosed_background_holes(
+    label_map: np.ndarray,
+    enclosing_mask: np.ndarray,
+    *,
+    max_area_ratio: float = 0.04,
+) -> np.ndarray:
+    """Fill small background islands enclosed strictly by torso/garment regions.
+
+    Checks the 1-pixel boundary ring of each non-border background component and
+    fills it only when every neighbor belongs to ``enclosing_mask`` (preserving
+    real arm-to-torso armpit pockets adjacent to ``arms`` or ``hair``).
+    """
+    bg_u8 = (label_map == 0).astype(np.uint8)
+    if not np.any(bg_u8):
+        return np.zeros(label_map.shape, dtype=bool)
+
+    height, width = label_map.shape
+    max_hole_area = max(16, int(round(height * width * max_area_ratio)))
+    num_labels, comp_map, stats, _ = cv2.connectedComponentsWithStats(bg_u8, connectivity=4)
+    if num_labels <= 1:
+        return np.zeros(label_map.shape, dtype=bool)
+
+    filled = np.zeros(label_map.shape, dtype=bool)
+    ring_kernel = np.ones((3, 3), dtype=np.uint8)
+
+    for comp_id in range(1, num_labels):
+        x, y, bw, bh, area = [int(v) for v in stats[comp_id]]
+        if area <= 0 or area > max_hole_area:
+            continue
+        if x == 0 or y == 0 or (x + bw) >= width or (y + bh) >= height:
+            continue
+
+        # Inspect only the padded local bounding box to avoid full-frame morphology
+        x0, y0 = max(0, x - 1), max(0, y - 1)
+        x1, y1 = min(width, x + bw + 1), min(height, y + bh + 1)
+        comp_patch = (comp_map[y0:y1, x0:x1] == comp_id).astype(np.uint8)
+        ring_patch = (cv2.dilate(comp_patch, ring_kernel) > 0) & (comp_patch == 0)
+        if not np.any(ring_patch):
+            continue
+        if bool(np.all(enclosing_mask[y0:y1, x0:x1][ring_patch])):
+            filled[y0:y1, x0:x1] |= comp_patch > 0
+
+    return filled
+
+
+def _extract_raw_landmark_xy(
+    pose_landmarks: dict[str, Any] | None,
+    name: str,
+    width: int,
+    height: int,
+) -> tuple[float, float, float, bool | None] | None:
+    """Extract unclipped ``(px, py, visibility, explicit_in_frame)`` without border dropping."""
+    if not pose_landmarks or name not in pose_landmarks:
+        return None
+    entry = pose_landmarks[name]
+    if not isinstance(entry, dict):
+        return None
+    try:
+        vis = float(entry.get("visibility", 0.0))
+        if not math.isfinite(vis):
+            return None
+        if "px" in entry and "py" in entry:
+            px = float(entry["px"])
+            py = float(entry["py"])
+        elif "x" in entry and "y" in entry:
+            px = float(entry["x"]) * float(width)
+            py = float(entry["y"]) * float(height)
+        else:
+            return None
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(px) and math.isfinite(py)):
+        return None
+    raw_in_frame = entry.get("in_frame")
+    explicit_in_frame = raw_in_frame if isinstance(raw_in_frame, bool) else None
+    return px, py, vis, explicit_in_frame
+
+
 def _extract_landmark_px(
     pose_landmarks: dict[str, Any] | None,
     name: str,
@@ -116,25 +230,153 @@ def _extract_landmark_px(
     entry = pose_landmarks[name]
     if not isinstance(entry, dict):
         return None
-    vis = float(entry.get("visibility", 0.0))
-    if vis < min_visibility:
-        return None
     if entry.get("visible") is False:
         return None
-
-    if "px" in entry and "py" in entry:
-        px = int(entry["px"])
-        py = int(entry["py"])
-    elif "x" in entry and "y" in entry:
-        px = int(round(float(entry["x"]) * width))
-        py = int(round(float(entry["y"]) * height))
-    else:
+    raw = _extract_raw_landmark_xy(pose_landmarks, name, width, height)
+    if raw is None:
+        return None
+    px_f, py_f, vis, explicit_in_frame = raw
+    if vis < min_visibility:
+        return None
+    if explicit_in_frame is False:
+        return None
+    if px_f < 0.0 or px_f > float(width) or py_f < 0.0 or py_f > float(height):
         return None
 
     return (
-        max(0, min(width - 1, px)),
-        max(0, min(height - 1, py)),
+        max(0, min(width - 1, int(round(px_f)))),
+        max(0, min(height - 1, int(round(py_f)))),
     )
+
+
+def _resolve_off_frame_wrist(
+    pose_landmarks: dict[str, Any] | None,
+    wrist_name: str,
+    elbow_px: tuple[int, int] | None,
+    width: int,
+    height: int,
+    shoulder_w: float,
+) -> tuple[tuple[int, int], tuple[float, float]] | None:
+    """Recover a slightly below-frame wrist and clip it cleanly to image bounds.
+
+    Returns ``(clipped_exit_pt, raw_wrist_xy)`` when ``elbow_px`` is visible above
+    the wrist, numerical wrist coordinates sit just below/at the bottom edge
+    (<= 18% of height past ``height``), and the lateral angle stays anatomically
+    coherent so masks never extend into unrelated background.
+    """
+    if elbow_px is None:
+        return None
+    raw = _extract_raw_landmark_xy(pose_landmarks, wrist_name, width, height)
+    if raw is None:
+        return None
+    wx, wy, vis, explicit_in_frame = raw
+    if vis < 0.10:
+        return None
+
+    is_below_frame = (wy >= float(height - 2)) or (
+        explicit_in_frame is False and wy >= float(height) * 0.96
+    )
+    if not is_below_frame:
+        return None
+    if wy > float(height) * 1.18:
+        return None
+    if wy <= float(elbow_px[1]) + max(12.0, float(height) * 0.02):
+        return None
+    if wx < -0.18 * float(width) or wx > 1.18 * float(width):
+        return None
+    if abs(wx - float(elbow_px[0])) > max(float(width) * 0.45, shoulder_w * 1.2):
+        return None
+
+    raw_int = (int(round(wx)), int(round(wy)))
+    ok, _, clipped_end = cv2.clipLine(
+        (0, 0, max(1, width), max(1, height)),
+        elbow_px,
+        raw_int,
+    )
+    if not ok:
+        return None
+    return (int(clipped_end[0]), int(clipped_end[1])), (wx, wy)
+
+
+def _reclassify_bottom_edge_forearm_hands(
+    label_map: np.ndarray,
+    *,
+    arm_pairs: tuple[
+        tuple[
+            tuple[int, int] | None,
+            tuple[int, int] | None,
+            tuple[tuple[int, int], tuple[float, float]] | None,
+        ],
+        ...,
+    ],
+    shoulder_w: float,
+    max_area_ratio: float = 0.01,
+) -> tuple[np.ndarray, int]:
+    """Reclassify tiny bottom-edge ``hands`` slivers as ``arms`` on wrist-cropped frames.
+
+    Genuine in-frame hands, waist-level hands, components backed by a visible
+    in-frame wrist, or components larger than ``max_area_ratio`` stay protected.
+    """
+    hands_id = FASHN_LABEL_TO_ID["hands"]
+    arms_id = FASHN_LABEL_TO_ID["arms"]
+    hands_u8 = (label_map == hands_id).astype(np.uint8)
+    if not np.any(hands_u8):
+        return label_map, 0
+
+    off_frame_anchors: list[tuple[float, int]] = []
+    visible_wrist_pts: list[tuple[int, int]] = []
+    for el, in_wr, proj_wr in arm_pairs:
+        if in_wr is not None:
+            visible_wrist_pts.append(in_wr)
+        elif el is not None and proj_wr is not None:
+            exit_pt, _ = proj_wr
+            off_frame_anchors.append((float(exit_pt[0]), int(el[1])))
+
+    if not off_frame_anchors:
+        return label_map, 0
+
+    height, width = label_map.shape
+    max_area = max(16, int(round(float(height * width) * max_area_ratio)))
+    num_labels, comp_map, stats, centroids = cv2.connectedComponentsWithStats(
+        hands_u8, connectivity=8
+    )
+    if num_labels <= 1:
+        return label_map, 0
+
+    horiz_tol = max(shoulder_w * 0.45, float(width) * 0.18, 24.0)
+    wrist_guard_tol = max(shoulder_w * 0.35, float(width) * 0.15, 20.0)
+    reclassify_mask = np.zeros((height, width), dtype=bool)
+    reclassified_px = 0
+
+    for comp_id in range(1, num_labels):
+        _, y, _, bh, area = [int(v) for v in stats[comp_id]]
+        if area <= 0 or area > max_area:
+            continue
+        if (y + bh) < height:
+            continue
+
+        cx = float(centroids[comp_id][0])
+        cy = float(centroids[comp_id][1])
+
+        if any(
+            math.hypot(cx - float(wx), cy - float(wy)) <= wrist_guard_tol
+            and wy <= (y + bh)
+            for wx, wy in visible_wrist_pts
+        ):
+            continue
+
+        if not any(abs(cx - ax) <= horiz_tol and el_y < y for ax, el_y in off_frame_anchors):
+            continue
+
+        reclassify_mask |= comp_map == comp_id
+        reclassified_px += area
+
+    if reclassified_px <= 0:
+        return label_map, 0
+
+    updated = label_map.copy()
+    updated[reclassify_mask] = arms_id
+    return updated, reclassified_px
 
 
 def compose_vton_agnostic_mask(
@@ -190,6 +432,27 @@ def compose_vton_agnostic_mask(
         if (ls is not None and rs is not None)
         else max(24.0, width * 0.28)
     )
+    l_proj_wr = (
+        _resolve_off_frame_wrist(
+            pose_landmarks, "left_wrist", le, width, height, shoulder_w
+        )
+        if lw is None
+        else None
+    )
+    r_proj_wr = (
+        _resolve_off_frame_wrist(
+            pose_landmarks, "right_wrist", re, width, height, shoulder_w
+        )
+        if rw is None
+        else None
+    )
+    effective_labels, bottom_forearm_reclassified_px = _reclassify_bottom_edge_forearm_hands(
+        label_map,
+        arm_pairs=((le, lw, l_proj_wr), (re, rw, r_proj_wr)),
+        shoulder_w=shoulder_w,
+    )
+    projected_wrist_count = int(l_proj_wr is not None) + int(r_proj_wr is not None)
+
     if ls is not None and rs is not None and lh is not None and rh is not None:
         avg_shoulder_y = int(round((ls[1] + rs[1]) / 2.0))
         avg_hip_y = int(round((lh[1] + rh[1]) / 2.0))
@@ -200,37 +463,59 @@ def compose_vton_agnostic_mask(
         torso_h = int(round(height * 0.30))
         waist_y = avg_hip_y
 
-    strict_protect = _mask_for_labels(label_map, _STRICT_PROTECT_LABELS)
+    strict_protect = _mask_for_labels(effective_labels, _STRICT_PROTECT_LABELS)
     garment_cat_norm = str(garment_category or "").strip().lower().replace("-", "_")
     is_outerwear = garment_cat_norm in {"jackets", "coats", "outerwear"}
     is_long_sleeve = is_outerwear or garment_cat_norm in {"shirts", "dresses", ""}
 
-    top_mask = _mask_for_labels(label_map, ("top",))
-    dress_mask = _mask_for_labels(label_map, ("dress",))
-    lower_garment_mask = _mask_for_labels(label_map, ("pants", "skirt", "belt"))
-    arms_mask = _mask_for_labels(label_map, ("arms",))
-    torso_mask = _mask_for_labels(label_map, ("torso",))
-    legs_mask = _mask_for_labels(label_map, ("legs",))
-    scarf_mask = _mask_for_labels(label_map, ("scarf",))
+    top_mask = _mask_for_labels(effective_labels, ("top",))
+    dress_mask = _mask_for_labels(effective_labels, ("dress",))
+    lower_garment_mask = _mask_for_labels(effective_labels, ("pants", "skirt", "belt"))
+    arms_mask = _mask_for_labels(effective_labels, ("arms",))
+    torso_mask = _mask_for_labels(effective_labels, ("torso",))
+    legs_mask = _mask_for_labels(effective_labels, ("legs",))
+    scarf_mask = _mask_for_labels(effective_labels, ("scarf",))
+    jewelry_mask = _mask_for_labels(effective_labels, ("jewelry",))
 
-    # Row-coordinate grid for clean upper/lower fallback splits when subject wears a dress
+    # Row-coordinate grid & anatomical curved waist hem boundary
     y_coords = np.arange(height, dtype=np.int32)[:, None]
+    waist_curve = _build_waist_split_curve(
+        width,
+        height,
+        waist_y=waist_y,
+        torso_h=torso_h,
+        shoulder_w=shoulder_w,
+        lh=lh,
+        rh=rh,
+    )
 
     sleeve_corridor = np.zeros((height, width), dtype=np.uint8)
     arm_dilation_px = 0.0
+    enclosed_holes = np.zeros_like(top_mask)
 
     if region == "upper_body":
+        top_pixels = int(np.sum(top_mask))
+        dress_pixels = int(np.sum(dress_mask))
+        has_distinct_top = top_pixels > 0 and not (
+            dress_pixels >= 5 * top_pixels and top_pixels < int(round(total_pixels * 0.005))
+        )
         dress_upper = np.zeros_like(dress_mask)
         dress_lower = dress_mask
-        if not np.any(top_mask) and np.any(dress_mask):
-            split_y = max(1, min(height - 1, waist_y))
-            dress_upper = dress_mask & (y_coords <= split_y)
-            dress_lower = dress_mask & (y_coords > split_y)
+        if not has_distinct_top and np.any(dress_mask):
+            dress_upper = dress_mask & (y_coords <= waist_curve)
+            dress_lower = dress_mask & (y_coords > waist_curve)
 
-        clothing_core = top_mask | dress_upper | scarf_mask
+        scarf_cutoff = np.minimum(height - 1, waist_curve + max(2, int(round(torso_h * 0.03))))
+        scarf_upper = scarf_mask & (y_coords <= scarf_cutoff)
+        scarf_lower = scarf_mask & (~scarf_upper)
+
+        non_target_mask = lower_garment_mask | legs_mask | dress_lower | scarf_lower
+        hole_envelope = top_mask | dress_upper | scarf_upper | torso_mask | jewelry_mask
+        enclosed_holes = _fill_enclosed_background_holes(effective_labels, hole_envelope) & (~non_target_mask)
+
+        clothing_core = top_mask | dress_upper | scarf_upper | enclosed_holes
         skin_replace = torso_mask
         arms_replace = arms_mask
-        non_target_mask = lower_garment_mask | legs_mask | dress_lower
 
         dilation_px = shoulder_w * (0.095 if is_outerwear else 0.065)
         skin_dilation_px = shoulder_w * (0.04 if is_outerwear else 0.025)
@@ -241,9 +526,9 @@ def compose_vton_agnostic_mask(
         dress_lower = np.zeros_like(dress_mask)
         dress_upper = dress_mask
         if not np.any(lower_garment_mask) and np.any(dress_mask):
-            split_y = max(1, min(height - 1, waist_y - int(round(torso_h * 0.10))))
-            dress_lower = dress_mask & (y_coords >= split_y)
-            dress_upper = dress_mask & (y_coords < split_y)
+            dress_split = np.maximum(1, waist_curve - int(round(torso_h * 0.10)))
+            dress_lower = dress_mask & (y_coords >= dress_split)
+            dress_upper = dress_mask & (y_coords < dress_split)
 
         clothing_core = lower_garment_mask | dress_lower
         skin_replace = legs_mask
@@ -259,7 +544,17 @@ def compose_vton_agnostic_mask(
         skin_dilation_px = shoulder_w * 0.035
     else:
         # Dresses / full outfit replacement
-        clothing_core = top_mask | dress_mask | lower_garment_mask | scarf_mask
+        hole_envelope = (
+            top_mask
+            | dress_mask
+            | lower_garment_mask
+            | scarf_mask
+            | torso_mask
+            | legs_mask
+            | jewelry_mask
+        )
+        enclosed_holes = _fill_enclosed_background_holes(effective_labels, hole_envelope)
+        clothing_core = top_mask | dress_mask | lower_garment_mask | scarf_mask | enclosed_holes
         skin_replace = torso_mask | legs_mask
         arms_replace = arms_mask
         non_target_mask = np.zeros_like(clothing_core)
@@ -271,7 +566,7 @@ def compose_vton_agnostic_mask(
     if region in {"upper_body", "dresses"}:
         upper_sleeve_w = max(12, int(round(shoulder_w * (0.42 if is_outerwear else 0.35 if is_long_sleeve else 0.28))))
         forearm_sleeve_w = max(10, int(round(shoulder_w * (0.40 if is_outerwear else 0.33 if is_long_sleeve else 0.25))))
-        for sh, el, wr in ((ls, le, lw), (rs, re, rw)):
+        for sh, el, wr, proj_wr in ((ls, le, lw, l_proj_wr), (rs, re, rw, r_proj_wr)):
             arm_corridor = np.zeros((height, width), dtype=np.uint8)
             if el is not None and sh is not None:
                 cv2.line(arm_corridor, sh, el, 255, thickness=upper_sleeve_w)
@@ -288,6 +583,15 @@ def compose_vton_agnostic_mask(
                 # Trim circular line-cap overshoot below the wrist joint so cuffs stay flush
                 if wr[1] > el[1] and wr[1] < height - 1:
                     arm_corridor[wr[1] :, :] = 0
+            elif el is not None and proj_wr is not None:
+                clipped_exit, _ = proj_wr
+                cv2.line(
+                    arm_corridor,
+                    el,
+                    clipped_exit,
+                    255,
+                    thickness=forearm_sleeve_w,
+                )
             sleeve_corridor = cv2.bitwise_or(sleeve_corridor, arm_corridor)
 
     core_u8 = clothing_core.astype(np.uint8) * 255
@@ -336,6 +640,9 @@ def compose_vton_agnostic_mask(
         "label_pixel_ratios": label_pixel_ratios,
         "pose_guided": bool(ls is not None and rs is not None),
         "outerwear_expansion": is_outerwear,
+        "enclosed_holes_filled_px": int(np.sum(enclosed_holes)),
+        "bottom_forearm_reclassified_px": int(bottom_forearm_reclassified_px),
+        "off_frame_wrists_projected": projected_wrist_count,
         "mask_coverage": round(float(np.mean(binary_mask > 0)), 4),
     }
     return binary_mask, metadata

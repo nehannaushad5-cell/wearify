@@ -269,7 +269,7 @@ def resolve_vton_adapter(provider: str, config: dict[str, Any]) -> VTONModelAdap
         device = str(config.get("VTON_DEVICE", "mps"))
         checkpoints_dir = str(config.get("CATVTON_CHECKPOINTS_DIR", ""))
         query_chunk_size = int(config.get("VTON_QUERY_CHUNK_SIZE", 512))
-        sig = (checkpoints_dir, device, query_chunk_size)
+        sig = ("local_catvton", checkpoints_dir, device, query_chunk_size)
 
         with _LOCAL_ADAPTER_LOCK:
             if _LOCAL_ADAPTER_INSTANCE is None or _LOCAL_ADAPTER_SIGNATURE != sig:
@@ -283,6 +283,51 @@ def resolve_vton_adapter(provider: str, config: dict[str, Any]) -> VTONModelAdap
                         checkpoints_dir=checkpoints_dir or None,
                         device=device,
                         query_chunk_size=query_chunk_size,
+                    )
+                )
+                _LOCAL_ADAPTER_SIGNATURE = sig
+            return _LOCAL_ADAPTER_INSTANCE
+
+    if normalized == "local_fashn":
+        from ai_engine.tryon.fashn_adapter import FashnVTONConfig, FashnVTONLocalAdapter
+
+        device = str(config.get("VTON_DEVICE", "mps"))
+        checkpoints_dir = str(config.get("FASHN_CHECKPOINTS_DIR", ""))
+        human_parser_dir = str(config.get("FASHN_HUMAN_PARSER_DIR", ""))
+        time_shift_mu = float(config.get("FASHN_TIME_SHIFT_MU", 1.5))
+        skip_last = int(config.get("FASHN_SKIP_CFG_LAST_N_STEPS", 1))
+        seg_free = bool(config.get("FASHN_SEGMENTATION_FREE", True))
+        enable_id_comp = bool(config.get("FASHN_ENABLE_IDENTITY_COMPOSITING", True))
+        dtype = str(config.get("FASHN_DTYPE", "float16")).strip().lower()
+        sig = (
+            "local_fashn",
+            checkpoints_dir,
+            human_parser_dir,
+            device,
+            dtype,
+            time_shift_mu,
+            skip_last,
+            seg_free,
+            enable_id_comp,
+        )
+
+        with _LOCAL_ADAPTER_LOCK:
+            if _LOCAL_ADAPTER_INSTANCE is None or _LOCAL_ADAPTER_SIGNATURE != sig:
+                if _LOCAL_ADAPTER_INSTANCE is not None:
+                    try:
+                        _LOCAL_ADAPTER_INSTANCE.unload()
+                    except Exception:
+                        pass
+                _LOCAL_ADAPTER_INSTANCE = FashnVTONLocalAdapter(
+                    FashnVTONConfig(
+                        checkpoints_dir=checkpoints_dir or None,
+                        human_parser_dir=human_parser_dir or None,
+                        device=device,
+                        dtype=dtype,
+                        time_shift_mu=time_shift_mu,
+                        skip_cfg_last_n_steps=skip_last,
+                        segmentation_free=seg_free,
+                        enable_identity_compositing=enable_id_comp,
                     )
                 )
                 _LOCAL_ADAPTER_SIGNATURE = sig

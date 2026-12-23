@@ -40,6 +40,18 @@ function formatDurationMs(ms) {
   return `${(ms / 1000).toFixed(1)}s`
 }
 
+function formatTimestamp(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
 export default function TryOnResultPanel({
   activeJob,
   selectedPhoto,
@@ -62,9 +74,10 @@ export default function TryOnResultPanel({
     activeJob?.status === 'queued' || activeJob?.status === 'processing'
   const isCompleted =
     activeJob?.status === 'completed' && Boolean(activeJob?.result_url)
-  const personPreviewUrl = selectedPhoto?.image_url || activeJob?.person_image_url || ''
+  const personPreviewUrl = activeJob?.person_image_url || selectedPhoto?.image_url || ''
   const garmentPreviewUrl = activeJob?.garment_image_url || selectedGarment?.image_url || ''
   const durationLabel = formatDurationMs(activeJob?.inference_time_ms)
+  const timestampLabel = formatTimestamp(activeJob?.completed_at || activeJob?.created_at)
 
   return (
     <aside className="rounded-2xl border border-border-light bg-surface p-6 shadow-xs sm:p-7 lg:sticky lg:top-24">
@@ -162,9 +175,9 @@ export default function TryOnResultPanel({
                   </>
                 ) : null}
               </p>
-              {activeJob.status === 'processing' && activeJob.provider === 'local_catvton' && (
+              {activeJob.status === 'processing' && activeJob.provider?.startsWith('local_') && (
                 <p className="text-[11px] text-slate-600">
-                  Local Apple MPS synthesis is running sequentially—polling stays active automatically until completion.
+                  Local Apple MPS synthesis is running sequentially—polling stays active automatically until completion (~8–10m on 20 steps).
                 </p>
               )}
             </div>
@@ -301,6 +314,10 @@ export default function TryOnResultPanel({
               <p className="tabular-nums">
                 Engine: {activeJob.model_name || activeJob.provider} · {activeJob.width} ×{' '}
                 {activeJob.height}px
+                {activeJob.garment_photo_type
+                  ? ` · Garment ${activeJob.garment_photo_type}`
+                  : ''}
+                {timestampLabel ? ` · ${timestampLabel}` : ''}
                 {activeJob.seed !== null && activeJob.seed !== undefined
                   ? ` · Seed ${activeJob.seed}`
                   : ''}

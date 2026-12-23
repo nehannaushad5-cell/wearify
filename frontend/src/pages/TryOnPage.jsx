@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import AuthenticatedImage from '../components/AuthenticatedImage'
 import GarmentUploadPanel from '../components/GarmentUploadPanel'
@@ -40,19 +40,19 @@ const QUALITY_PRESETS = [
     id: 'draft',
     label: 'Draft',
     steps: 14,
-    note: 'Fast preview (~4.5m)',
+    note: 'Fast preview (~6m M2)',
   },
   {
     id: 'balanced',
     label: 'Balanced',
     steps: 20,
-    note: 'Recommended (~6.5m)',
+    note: 'Official preset (~8–10m M2)',
   },
   {
     id: 'detail',
     label: 'Detail',
     steps: 28,
-    note: 'Max texture (~9m)',
+    note: 'Max steps (~12m+ M2)',
   },
 ]
 
@@ -88,9 +88,22 @@ const CANVAS_PRESETS = [
 
 const PROVIDER_OPTIONS = [
   { value: '', label: 'Auto (Backend Default)' },
-  { value: 'mock', label: 'Mock Preview (Fast Test)' },
+  { value: 'local_fashn', label: 'Local FASHN v1.5 (Apple MPS)' },
   { value: 'local_catvton', label: 'Local CatVTON (Apple MPS)' },
+  { value: 'mock', label: 'Mock Preview (Fast Test)' },
   { value: 'hosted', label: 'Hosted GPU (Future Cloud)' },
+]
+
+const CLIENT_PROVIDER_DEFAULTS = {
+  local_fashn: { num_inference_steps: 20, guidance_scale: 1.5 },
+  local_catvton: { num_inference_steps: 28, guidance_scale: 3.5 },
+  mock: { num_inference_steps: 20, guidance_scale: 3.5 },
+}
+
+const GARMENT_PHOTO_TYPE_OPTIONS = [
+  { value: 'auto', label: 'Auto Detect' },
+  { value: 'flat-lay', label: 'Flat-Lay' },
+  { value: 'model', label: 'Model-Worn' },
 ]
 
 const POLL_INTERVAL_FAST_MS = 1800
@@ -170,9 +183,10 @@ export default function TryOnPage() {
 
   // Inference configuration
   const [provider, setProvider] = useState('')
+  const [garmentPhotoType, setGarmentPhotoType] = useState('auto')
   const [canvasPreset, setCanvasPreset] = useState('576x768')
   const [numSteps, setNumSteps] = useState(20)
-  const [guidanceScale, setGuidanceScale] = useState(2.5)
+  const [guidanceScale, setGuidanceScale] = useState(1.5)
   const [seedInput, setSeedInput] = useState('')
 
   const [isLoadingWorkspace, setIsLoadingWorkspace] = useState(() => Boolean(token))
@@ -186,6 +200,16 @@ export default function TryOnPage() {
   const [isDownloading, setIsDownloading] = useState(false)
   const [confirmDeleteId, setConfirmDeleteId] = useState(null)
   const [deletingId, setDeletingId] = useState(null)
+  const resultPanelRef = useRef(null)
+
+  const scrollResultIntoView = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      resultPanelRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      })
+    })
+  }, [])
 
   const refreshHistory = useCallback(async () => {
     if (!token) return
@@ -273,7 +297,15 @@ export default function TryOnPage() {
         setGarmentSummary(garmentsRes?.data?.garment_summary || { max_garments: 24 })
         setHistory(loadedHistory)
         if (historyRes?.data?.summary) {
-          setHistorySummary(historyRes.data.summary)
+          const summary = historyRes.data.summary
+          setHistorySummary(summary)
+          const eff = summary.default_provider || 'local_catvton'
+          const pDefaults =
+            summary.provider_defaults?.[eff] ||
+            CLIENT_PROVIDER_DEFAULTS[eff] ||
+            CLIENT_PROVIDER_DEFAULTS.local_catvton
+          setNumSteps(pDefaults.num_inference_steps)
+          setGuidanceScale(pDefaults.guidance_scale)
         }
         setWorkspaceError('')
 
@@ -287,6 +319,7 @@ export default function TryOnPage() {
         if (initialGarment?.tryon_region) {
           setSelectedRegion(initialGarment.tryon_region)
         }
+        setGarmentPhotoType(initialGarment?.garment_photo_type || 'auto')
 
         const inFlight = loadedHistory.find(
           (j) => j.status === 'queued' || j.status === 'processing',
@@ -381,6 +414,7 @@ export default function TryOnPage() {
         } else {
           setPollingState({ pausedReason: '' })
           refreshHistory()
+          scrollResultIntoView()
         }
       } catch (error) {
         if (cancelled || error?.name === 'AbortError') return
@@ -417,7 +451,14 @@ export default function TryOnPage() {
         window.clearTimeout(timeoutId)
       }
     }
-  }, [token, activeJobId, activeJobStatus, pollTrigger, refreshHistory])
+  }, [
+    token,
+    activeJobId,
+    activeJobStatus,
+    pollTrigger,
+    refreshHistory,
+    scrollResultIntoView,
+  ])
 
   const selectedPhoto = useMemo(
     () => photos.find((p) => p.id === selectedPhotoId) || null,
@@ -491,8 +532,22 @@ export default function TryOnPage() {
     if (newGarment?.tryon_region) {
       setSelectedRegion(newGarment.tryon_region)
     }
+    setGarmentPhotoType(newGarment?.garment_photo_type || 'auto')
     setShowGarmentUpload(false)
     setSubmitError(null)
+  }
+
+  const handleProviderChange = (nextProvider) => {
+    setProvider(nextProvider)
+    const effective =
+      nextProvider || historySummary?.default_provider || 'local_catvton'
+    const pDefaults =
+      historySummary?.provider_defaults?.[effective] ||
+      CLIENT_PROVIDER_DEFAULTS[effective]
+    if (pDefaults) {
+      setNumSteps(pDefaults.num_inference_steps)
+      setGuidanceScale(pDefaults.guidance_scale)
+    }
   }
 
   const handleGenerate = async () => {
@@ -518,6 +573,9 @@ export default function TryOnPage() {
     if (provider) {
       payload.provider = provider
     }
+    if (garmentPhotoType) {
+      payload.garment_photo_type = garmentPhotoType
+    }
     if (seedInput.trim() !== '') {
       const parsedSeed = Number.parseInt(seedInput.trim(), 10)
       if (!Number.isNaN(parsedSeed)) {
@@ -532,6 +590,7 @@ export default function TryOnPage() {
         setActiveJob(createdJob)
         setHistory((prev) => [createdJob, ...prev.filter((j) => j.id !== createdJob.id)])
         setPollTrigger((n) => n + 1)
+        scrollResultIntoView()
       }
     } catch (error) {
       setSubmitError(mapSubmitError(error))
@@ -569,7 +628,7 @@ export default function TryOnPage() {
     if (job.tryon_region) {
       setSelectedRegion(job.tryon_region)
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    scrollResultIntoView()
   }
 
   const handleDeleteJob = async (jobId) => {
@@ -867,6 +926,7 @@ export default function TryOnPage() {
                               if (garment.tryon_region) {
                                 setSelectedRegion(garment.tryon_region)
                               }
+                              setGarmentPhotoType(garment.garment_photo_type || 'auto')
                               setSubmitError(null)
                             }}
                             aria-pressed={isSelected}
@@ -1079,7 +1139,7 @@ export default function TryOnPage() {
                       <select
                         id="tryon-provider-select"
                         value={provider}
-                        onChange={(e) => setProvider(e.target.value)}
+                        onChange={(e) => handleProviderChange(e.target.value)}
                         className="mt-1.5 w-full rounded-lg border border-border-light bg-surface px-3 py-2 text-xs text-[#0F172A] focus:border-[#0F766E] focus:outline-none"
                       >
                         {availableProviders.map((opt) => (
@@ -1189,6 +1249,34 @@ export default function TryOnPage() {
                         />
                       </div>
                     </div>
+
+                    <div className="sm:col-span-2">
+                      <label
+                        htmlFor="tryon-garment-photo-type"
+                        className="block text-[11px] font-semibold uppercase tracking-wider text-muted"
+                      >
+                        Garment Input Mode (FASHN)
+                      </label>
+                      <div
+                        id="tryon-garment-photo-type"
+                        className="mt-1.5 grid grid-cols-3 gap-2"
+                      >
+                        {GARMENT_PHOTO_TYPE_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setGarmentPhotoType(opt.value)}
+                            className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                              garmentPhotoType === opt.value
+                                ? 'border-[#0F172A] bg-[#0F172A] text-white'
+                                : 'border-border-light bg-surface text-[#0F172A] hover:border-slate-400'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
                 )}
 
@@ -1211,8 +1299,12 @@ export default function TryOnPage() {
             </div>
 
             {/* Right Fitting Mirror Column */}
-            <div className="lg:col-span-5">
+            <div
+              ref={resultPanelRef}
+              className="scroll-mt-24 lg:col-span-5 lg:sticky lg:top-24"
+            >
               <TryOnResultPanel
+                key={activeJob?.id || 'mirror-empty'}
                 activeJob={activeJob}
                 selectedPhoto={selectedPhoto}
                 selectedGarment={selectedGarment}
@@ -1332,6 +1424,38 @@ export default function TryOnPage() {
 
                     <div className="flex flex-1 flex-col justify-between p-4 text-xs">
                       <div>
+                        {(item.person_image_url || item.garment_image_url) && (
+                          <div className="mb-3 flex items-center gap-2 rounded-lg border border-border-light bg-surface-subtle/70 p-1.5">
+                            {item.person_image_url && (
+                              <div
+                                className="h-10 w-8 shrink-0 overflow-hidden rounded border border-border-light bg-surface"
+                                title="Original person photograph"
+                              >
+                                <AuthenticatedImage
+                                  src={item.person_image_url}
+                                  alt="Original person input"
+                                  className="h-full w-full object-cover object-top"
+                                />
+                              </div>
+                            )}
+                            <span className="text-[10px] font-semibold text-muted">+</span>
+                            {item.garment_image_url && (
+                              <div
+                                className="h-10 w-8 shrink-0 overflow-hidden rounded border border-border-light bg-surface p-0.5"
+                                title={item.garment_name || 'Original garment image'}
+                              >
+                                <AuthenticatedImage
+                                  src={item.garment_image_url}
+                                  alt={item.garment_name || 'Original garment input'}
+                                  className="h-full w-full object-contain"
+                                />
+                              </div>
+                            )}
+                            <span className="ml-auto truncate text-[10px] text-muted">
+                              Inputs
+                            </span>
+                          </div>
+                        )}
                         <div className="flex items-center justify-between gap-2">
                           <p className="truncate font-semibold text-[#0F172A]">
                             {item.garment_name ||

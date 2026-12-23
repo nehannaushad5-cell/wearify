@@ -45,7 +45,7 @@ instance/
 *.ckpt
 *.bin
 *.h5
-models/
+ai_engine/models/
 checkpoints/
 weights/
 

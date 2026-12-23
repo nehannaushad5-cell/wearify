@@ -174,6 +174,52 @@ def test_compose_forearm_sleeve_corridor_expands_laterally_and_clips_at_wrist():
     assert jacket_sleeve_mask[80, 94] == 0
 
 
+def test_compose_fills_chest_background_hole_preserves_armpit_and_clips_lower_scarf():
+    lbl = np.zeros((160, 120), dtype=np.uint8)
+    lbl[10:26, 50:70] = FASHN_LABEL_TO_ID["face"]
+    lbl[6:22, 46:74] = FASHN_LABEL_TO_ID["hair"]
+    lbl[10:24, 52:68] = FASHN_LABEL_TO_ID["face"]
+    # Torso chest skin + draped dress + hanging lower scarf tail down to ankles
+    lbl[26:48, 42:78] = FASHN_LABEL_TO_ID["torso"]
+    lbl[44:140, 38:82] = FASHN_LABEL_TO_ID["dress"]
+    lbl[30:148, 76:86] = FASHN_LABEL_TO_ID["scarf"]
+    # Enclosed misclassified background island at upper chest between torso and dress
+    lbl[38:46, 54:66] = FASHN_LABEL_TO_ID["background"]
+
+    # Left arm bent out so armpit (y=52..62, x=26..38) stays a real background triangle
+    lbl[36:66, 20:26] = FASHN_LABEL_TO_ID["arms"]
+    lbl[60:72, 20:38] = FASHN_LABEL_TO_ID["arms"]
+    lbl[66:76, 32:40] = FASHN_LABEL_TO_ID["hands"]
+
+    landmarks = {
+        "left_shoulder": {"px": 78, "py": 34, "visibility": 0.99, "visible": True},
+        "right_shoulder": {"px": 42, "py": 34, "visibility": 0.99, "visible": True},
+        "left_hip": {"px": 74, "py": 82, "visibility": 0.99, "visible": True},
+        "right_hip": {"px": 46, "py": 82, "visibility": 0.99, "visible": True},
+    }
+
+    mask, meta = compose_vton_agnostic_mask(
+        lbl,
+        tryon_region="upper_body",
+        garment_category="t-shirts",
+        pose_landmarks=landmarks,
+    )
+
+    # Chest hole is filled while armpit background gap & hands & face remain preserved
+    assert meta["enclosed_holes_filled_px"] > 0
+    assert mask[42, 60] == 255
+    assert mask[54, 32] == 0
+    assert mask[70, 36] == 0
+    assert mask[16, 60] == 0
+    # Lower dress and lower hanging scarf tail below waist stay protected
+    assert mask[125, 60] == 0
+    assert mask[130, 80] == 0
+    # Upper-body dress split is contoured rather than ruler-flat across hips vs centerline
+    mid_col_rows = np.where(mask[70:96, 60] > 0)[0]
+    side_col_rows = np.where(mask[70:96, 40] > 0)[0]
+    assert int(mid_col_rows[-1]) > int(side_col_rows[-1])
+
+
 def test_real_fashn_human_parser_on_demo_profile_photo(tmp_path):
     ckpt_dir = default_human_parser_dir()
     if not (ckpt_dir / "model.safetensors").is_file():
@@ -341,3 +387,200 @@ def test_tryon_service_integrates_segformer_parser_and_records_metadata(app, cli
     assert job_data["result_metadata"]["human_parsing"]["method"] == "segformer_fashn_human_parser"
     # Critical 8 GB memory safety check: parser unloads BEFORE VTON inference starts
     assert events == ["parse", "unload", "close", "vton_generate"]
+
+
+def _cropped_wrist_person_map(width: int = 120, height: int = 160) -> tuple[np.ndarray, dict]:
+    """Build a bust/upper-body synthetic map whose wrists fall slightly past bottom."""
+    lbl = np.zeros((height, width), dtype=np.uint8)
+    lbl[12:34, 48:72] = FASHN_LABEL_TO_ID["face"]
+    lbl[6:26, 44:76] = FASHN_LABEL_TO_ID["hair"]
+    lbl[12:30, 50:70] = FASHN_LABEL_TO_ID["face"]
+    lbl[38:148, 36:84] = FASHN_LABEL_TO_ID["top"]
+    # Upper sleeves end slightly above bottom edge with narrow forearm skin reaching y=159
+    lbl[42:142, 24:36] = FASHN_LABEL_TO_ID["top"]
+    lbl[42:142, 84:96] = FASHN_LABEL_TO_ID["top"]
+    lbl[142:154, 24:34] = FASHN_LABEL_TO_ID["arms"]
+    lbl[142:154, 86:96] = FASHN_LABEL_TO_ID["arms"]
+    # False SegFormer 'hands' slivers (<=1% each) touching bottom edge on BOTH forearms
+    lbl[154:160, 24:34] = FASHN_LABEL_TO_ID["hands"]   # 60 px (~0.31%)
+    lbl[152:160, 86:96] = FASHN_LABEL_TO_ID["hands"]   # 80 px (~0.42%)
+
+    landmarks = {
+        "left_shoulder": {"px": 82, "py": 42, "visibility": 0.99, "visible": True, "in_frame": True},
+        "right_shoulder": {"px": 38, "py": 42, "visibility": 0.99, "visible": True, "in_frame": True},
+        "left_elbow": {"px": 91, "py": 116, "visibility": 0.90, "visible": True, "in_frame": True},
+        "right_elbow": {"px": 29, "py": 116, "visibility": 0.90, "visible": True, "in_frame": True},
+        "left_wrist": {
+            "x": 91 / width,
+            "y": 1.035,
+            "px": 91,
+            "py": int(round(height * 1.035)),
+            "visibility": 0.46,
+            "in_frame": False,
+            "visible": False,
+        },
+        "right_wrist": {
+            "x": 29 / width,
+            "y": 1.040,
+            "px": 29,
+            "py": int(round(height * 1.040)),
+            "visibility": 0.45,
+            "in_frame": False,
+            "visible": False,
+        },
+    }
+    return lbl, landmarks
+
+
+def test_cropped_wrists_reclassify_both_bottom_forearms_and_project_sleeve_corridors():
+    lbl, landmarks = _cropped_wrist_person_map()
+    shirt_mask, meta = compose_vton_agnostic_mask(
+        lbl,
+        tryon_region="upper_body",
+        garment_category="shirts",
+        pose_landmarks=landmarks,
+    )
+
+    assert meta["off_frame_wrists_projected"] == 2
+    assert meta["bottom_forearm_reclassified_px"] == 140  # 60 + 80
+    # Caller's input label_map is not mutated in place
+    assert np.all(lbl[154:160, 24:34] == FASHN_LABEL_TO_ID["hands"])
+    assert np.all(lbl[152:160, 86:96] == FASHN_LABEL_TO_ID["hands"])
+
+    # Both left and right forearm corridors reach bottom row cleanly (y == 159)
+    assert np.all(shirt_mask[152:160, 26:33] == 255)
+    assert np.all(shirt_mask[152:160, 87:95] == 255)
+    # Face/hair/outer background remain protected
+    assert shirt_mask[20, 60] == 0
+    assert shirt_mask[8, 60] == 0
+    assert shirt_mask[155, 4] == 0
+    assert shirt_mask[155, 115] == 0
+
+    # Long-sleeve categories expand further laterally along forearm than T-shirts
+    tshirt_mask, _ = compose_vton_agnostic_mask(
+        lbl,
+        tryon_region="upper_body",
+        garment_category="t_shirts",
+        pose_landmarks=landmarks,
+    )
+    jacket_mask, _ = compose_vton_agnostic_mask(
+        lbl,
+        tryon_region="upper_body",
+        garment_category="jackets",
+        pose_landmarks=landmarks,
+    )
+    forearm_band = slice(120, 160)
+    assert int(np.sum(shirt_mask[forearm_band, :] > 0)) > int(np.sum(tshirt_mask[forearm_band, :] > 0))
+    assert int(np.sum(jacket_mask[forearm_band, :] > 0)) > int(np.sum(shirt_mask[forearm_band, :] > 0))
+
+
+def test_genuine_in_frame_and_large_bottom_hands_plus_sari_waist_hands_stay_protected():
+    # 1. Bottom-touching hands > 1% area stay protected even if wrists are slightly off-frame
+    lbl, landmarks = _cropped_wrist_person_map()
+    # Expand left-side hand component to >1% (240 px on 120x160 = 192 px threshold)
+    lbl[140:160, 24:36] = FASHN_LABEL_TO_ID["hands"]
+    mask_large, meta_large = compose_vton_agnostic_mask(
+        lbl,
+        tryon_region="upper_body",
+        garment_category="shirts",
+        pose_landmarks=landmarks,
+    )
+    assert meta_large["bottom_forearm_reclassified_px"] == 80  # only right-side small sliver
+    assert np.any(mask_large[145:160, 26:34] == 0)
+
+    # 2. Small bottom-touching fingers with a visible in-frame wrist right above stay protected
+    lbl2, landmarks2 = _cropped_wrist_person_map()
+    landmarks2["right_wrist"] = {
+        "x": 29 / 120,
+        "y": 146 / 160,
+        "px": 29,
+        "py": 146,
+        "visibility": 0.92,
+        "in_frame": True,
+        "visible": True,
+    }
+    mask_inframe_wr, meta_inframe = compose_vton_agnostic_mask(
+        lbl2,
+        tryon_region="upper_body",
+        garment_category="shirts",
+        pose_landmarks=landmarks2,
+    )
+    assert meta_inframe["off_frame_wrists_projected"] == 1
+    assert meta_inframe["bottom_forearm_reclassified_px"] == 80
+    assert np.all(mask_inframe_wr[154:160, 24:34] == 0)
+    assert np.all(mask_inframe_wr[152:160, 86:96] == 255)
+
+    # 3. Sari / waist-level hands and jewelry (bangles) remain 100% protected in upper_body & dresses
+    sari_lbl = np.zeros((160, 120), dtype=np.uint8)
+    sari_lbl[10:28, 50:70] = FASHN_LABEL_TO_ID["face"]
+    sari_lbl[36:146, 36:84] = FASHN_LABEL_TO_ID["dress"]
+    sari_lbl[38:130, 74:86] = FASHN_LABEL_TO_ID["scarf"]
+    sari_lbl[104:120, 44:62] = FASHN_LABEL_TO_ID["hands"]    # waist-level hand resting on sari
+    sari_lbl[96:104, 46:58] = FASHN_LABEL_TO_ID["jewelry"]   # bangle above hand
+    sari_lm = {
+        "left_shoulder": {"px": 80, "py": 38, "visibility": 0.99, "visible": True, "in_frame": True},
+        "right_shoulder": {"px": 40, "py": 38, "visibility": 0.99, "visible": True, "in_frame": True},
+        "right_elbow": {"px": 28, "py": 78, "visibility": 0.95, "visible": True, "in_frame": True},
+        "right_wrist": {"px": 48, "py": 100, "visibility": 0.94, "visible": True, "in_frame": True},
+        "left_elbow": {"px": 92, "py": 84, "visibility": 0.92, "visible": True, "in_frame": True},
+        "left_wrist": {"px": 92, "py": 166, "visibility": 0.45, "visible": False, "in_frame": False},
+        "left_hip": {"px": 74, "py": 88, "visibility": 0.95, "visible": True, "in_frame": True},
+        "right_hip": {"px": 46, "py": 88, "visibility": 0.95, "visible": True, "in_frame": True},
+    }
+    for region in ("upper_body", "dresses"):
+        sari_mask, _ = compose_vton_agnostic_mask(
+            sari_lbl,
+            tryon_region=region,
+            garment_category="shirts" if region == "upper_body" else "dresses",
+            pose_landmarks=sari_lm,
+        )
+        assert np.all(sari_mask[sari_lbl == FASHN_LABEL_TO_ID["hands"]] == 0)
+        assert np.all(sari_mask[sari_lbl == FASHN_LABEL_TO_ID["jewelry"]] == 0)
+
+
+def test_substantially_off_frame_and_invalid_landmarks_do_not_bleed_or_crash():
+    lbl, base_lm = _cropped_wrist_person_map()
+
+    # Wrists way below frame (y=1.45) or wildly sideways (-0.5) must be ignored
+    far_lm = {
+        **base_lm,
+        "left_wrist": {"x": 0.75, "y": 1.45, "px": 90, "py": 232, "visibility": 0.40, "in_frame": False, "visible": False},
+        "right_wrist": {"x": -0.50, "y": 1.04, "px": -60, "py": 166, "visibility": 0.60, "in_frame": False, "visible": False},
+    }
+    far_mask, far_meta = compose_vton_agnostic_mask(
+        lbl,
+        tryon_region="upper_body",
+        garment_category="shirts",
+        pose_landmarks=far_lm,
+    )
+    assert far_meta["off_frame_wrists_projected"] == 0
+    assert far_meta["bottom_forearm_reclassified_px"] == 0
+    assert np.all(far_mask[:, :10] == 0)
+    assert np.all(far_mask[:, -10:] == 0)
+    assert np.all(far_mask[lbl == FASHN_LABEL_TO_ID["hands"]] == 0)
+
+    # Missing, NaN, inf, non-dict, and missing-elbow landmark cases never raise
+    bad_variants = [
+        None,
+        {},
+        {"left_wrist": "not-a-dict", "right_elbow": None},
+        {
+            "left_shoulder": {"px": 82, "py": 42, "visibility": 0.99, "visible": True},
+            "right_shoulder": {"px": 38, "py": 42, "visibility": 0.99, "visible": True},
+            "left_elbow": {"px": 91, "py": 116, "visibility": 0.90, "visible": True},
+            "left_wrist": {"px": float("nan"), "py": float("inf"), "visibility": 0.5, "in_frame": False, "visible": False},
+            # Off-frame wrist without an elbow above it
+            "right_wrist": {"x": 0.24, "y": 1.03, "visibility": 0.5, "in_frame": False, "visible": False},
+        },
+    ]
+    for bad_lm in bad_variants:
+        out_mask, out_meta = compose_vton_agnostic_mask(
+            lbl,
+            tryon_region="upper_body",
+            garment_category="shirts",
+            pose_landmarks=bad_lm,
+        )
+        assert out_mask.shape == lbl.shape
+        assert out_meta["off_frame_wrists_projected"] == 0
+        assert out_meta["bottom_forearm_reclassified_px"] == 0
+

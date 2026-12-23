@@ -51,6 +51,30 @@ class GarmentServiceError(Exception):
         self.details = details
 
 
+_GARMENT_PHOTO_TYPE_ALIASES: dict[str, str] = {
+    "auto": "auto",
+    "flat-lay": "flat-lay",
+    "flat_lay": "flat-lay",
+    "flatlay": "flat-lay",
+    "model": "model",
+    "model-worn": "model",
+    "model_worn": "model",
+    "worn": "model",
+}
+
+
+def normalize_garment_photo_type(raw_photo_type: object) -> tuple[str | None, str | None]:
+    if raw_photo_type is None or (isinstance(raw_photo_type, str) and not raw_photo_type.strip()):
+        return "auto", None
+    if not isinstance(raw_photo_type, str):
+        return None, "garment_photo_type must be 'auto', 'flat-lay', or 'model'."
+    key = raw_photo_type.strip().lower()
+    normalized = _GARMENT_PHOTO_TYPE_ALIASES.get(key)
+    if normalized is None:
+        return None, "Unsupported garment_photo_type. Expected 'auto', 'flat-lay', or 'model'."
+    return normalized, None
+
+
 def _build_garment_config() -> GarmentValidationConfig:
     return GarmentValidationConfig(
         min_width=int(current_app.config.get("MIN_GARMENT_IMAGE_WIDTH", 512)),
@@ -114,6 +138,8 @@ def _generate_and_save_derived_assets(
     garment: Garment,
     clean_bytes: bytes,
     processor: GarmentProcessor,
+    *,
+    garment_photo_type: str = "auto",
 ) -> tuple[str, str, str, dict]:
     thumb_bytes, _thumb_mime, thumb_ext = processor.generate_thumbnail(clean_bytes)
     seg_result = processor.segment_garment(clean_bytes)
@@ -147,6 +173,7 @@ def _generate_and_save_derived_assets(
         "dominant_colors": seg_result["dominant_colors"],
         "processing_time_ms": seg_result["processing_time_ms"],
         "tryon_region": GARMENT_CATEGORIES[garment.category]["tryon_region"],
+        "garment_photo_type": garment_photo_type,
     }
 
     return thumb_path, seg_path, mask_path, segmentation_meta
@@ -157,6 +184,7 @@ def _background_process_garment(
     garment_id: str,
     clean_bytes: bytes,
     config: GarmentValidationConfig,
+    garment_photo_type: str = "auto",
 ) -> None:
     with app.app_context():
         thumb_path = None
@@ -172,6 +200,7 @@ def _background_process_garment(
                 garment=garment,
                 clean_bytes=clean_bytes,
                 processor=processor,
+                garment_photo_type=garment_photo_type,
             )
 
             garment.thumbnail_storage_path = thumb_path
@@ -246,6 +275,7 @@ def upload_garment(
     file_storage: FileStorage | None,
     raw_category: object,
     raw_name: object = None,
+    raw_photo_type: object = None,
     process_async: bool = False,
 ) -> Garment:
     category, category_err = normalize_garment_category(raw_category)
@@ -255,6 +285,15 @@ def upload_garment(
             message=category_err or "Invalid garment category.",
             status_code=400,
             details={"category": category_err or "Invalid garment category."},
+        )
+
+    garment_photo_type, photo_type_err = normalize_garment_photo_type(raw_photo_type)
+    if photo_type_err or garment_photo_type is None:
+        raise GarmentServiceError(
+            code="validation_error",
+            message=photo_type_err or "Invalid garment photo type.",
+            status_code=400,
+            details={"garment_photo_type": photo_type_err or "Invalid garment photo type."},
         )
 
     max_garments = int(current_app.config.get("MAX_USER_GARMENTS", 24))
@@ -310,6 +349,7 @@ def upload_garment(
         mime_type=image_meta["mime_type"],
         validation_status=validation_report["status"],
         validation_report=validation_report,
+        segmentation_metadata={"garment_photo_type": garment_photo_type} if process_async else None,
         processing_status="processing" if process_async else "completed",
     )
 
@@ -327,6 +367,7 @@ def upload_garment(
                 garment=garment,
                 clean_bytes=clean_bytes,
                 processor=processor,
+                garment_photo_type=garment_photo_type,
             )
             garment.thumbnail_storage_path = thumb_path
             garment.segmented_storage_path = seg_path
@@ -350,6 +391,7 @@ def upload_garment(
             garment.id,
             clean_bytes,
             config,
+            garment_photo_type,
         )
         with _PENDING_FUTURES_LOCK:
             _PENDING_FUTURES.append(future)

@@ -77,14 +77,18 @@ def build_config(env_name: str, overrides: dict | None = None) -> dict:
         ),
         "VTON_PROVIDER": os.getenv(
             "VTON_PROVIDER",
-            "mock" if resolved_env == "testing" else "local_catvton",
+            "mock" if resolved_env == "testing" else "local_fashn",
         ).strip().lower(),
         "VTON_DEVICE": os.getenv("VTON_DEVICE", "mps").strip().lower(),
         "VTON_DEFAULT_WIDTH": int(os.getenv("VTON_DEFAULT_WIDTH", "576")),
         "VTON_DEFAULT_HEIGHT": int(os.getenv("VTON_DEFAULT_HEIGHT", "768")),
         "VTON_DEFAULT_STEPS": int(os.getenv("VTON_DEFAULT_STEPS", "28")),
         "VTON_DEFAULT_GUIDANCE_SCALE": float(
-            os.getenv("VTON_DEFAULT_GUIDANCE_SCALE", "2.5")
+            os.getenv("VTON_DEFAULT_GUIDANCE_SCALE", "3.5")
+        ),
+        "VTON_ENABLE_GARMENT_TONE_ANCHOR": (
+            os.getenv("VTON_ENABLE_GARMENT_TONE_ANCHOR", "1").strip().lower()
+            in {"1", "true", "yes"}
         ),
         "VTON_QUERY_CHUNK_SIZE": int(os.getenv("VTON_QUERY_CHUNK_SIZE", "512")),
         "VTON_MAX_QUEUED_JOBS_PER_USER": int(
@@ -109,6 +113,29 @@ def build_config(env_name: str, overrides: dict | None = None) -> dict:
                 )
             ),
         ),
+        "FASHN_CHECKPOINTS_DIR": os.getenv(
+            "FASHN_CHECKPOINTS_DIR",
+            os.path.abspath(
+                os.path.join(BASE_DIR, "..", "ai_engine", "checkpoints", "fashn-vton")
+            ),
+        ),
+        "FASHN_DEFAULT_STEPS": int(os.getenv("FASHN_DEFAULT_STEPS", "20")),
+        "FASHN_DEFAULT_GUIDANCE_SCALE": float(
+            os.getenv("FASHN_DEFAULT_GUIDANCE_SCALE", "1.5")
+        ),
+        "FASHN_TIME_SHIFT_MU": float(os.getenv("FASHN_TIME_SHIFT_MU", "1.5")),
+        "FASHN_SKIP_CFG_LAST_N_STEPS": int(
+            os.getenv("FASHN_SKIP_CFG_LAST_N_STEPS", "1")
+        ),
+        "FASHN_SEGMENTATION_FREE": (
+            os.getenv("FASHN_SEGMENTATION_FREE", "1").strip().lower()
+            in {"1", "true", "yes"}
+        ),
+        "FASHN_ENABLE_IDENTITY_COMPOSITING": (
+            os.getenv("FASHN_ENABLE_IDENTITY_COMPOSITING", "1").strip().lower()
+            in {"1", "true", "yes"}
+        ),
+        "FASHN_DTYPE": os.getenv("FASHN_DTYPE", "float16").strip().lower(),
     }
 
     if resolved_env == "testing":

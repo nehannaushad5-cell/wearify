@@ -23,6 +23,7 @@ export default function GarmentUploadPanel({
 
   const [category, setCategory] = useState('jackets')
   const [name, setName] = useState('')
+  const [garmentPhotoType, setGarmentPhotoType] = useState('auto')
   const [selectedFile, setSelectedFile] = useState(null)
   const [previewUrl, setPreviewUrl] = useState(null)
   const [previewDims, setPreviewDims] = useState(null)
@@ -113,6 +114,7 @@ export default function GarmentUploadPanel({
         file: selectedFile,
         category,
         name,
+        garmentPhotoType,
         onProgress: (percent) => setUploadProgress(percent),
       })
       const garment = response?.data?.garment || null
@@ -145,7 +147,7 @@ export default function GarmentUploadPanel({
             Upload Clothing Item
           </h2>
           <p className="mt-1 text-sm text-muted">
-            Clean flat-lays or studio garment photos (recommended ≥ 512 × 512px).
+            Flat-lays or model-worn garment photos (recommended ≥ 512 × 512px).
           </p>
         </div>
         <span className="shrink-0 rounded-full border border-border-light bg-surface-subtle px-2.5 py-0.5 text-xs font-medium text-muted tabular-nums">
@@ -195,6 +197,37 @@ export default function GarmentUploadPanel({
                   }`}
                 >
                   {option.label}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        {/* Garment Photo Type */}
+        <div>
+          <span className="block text-xs font-semibold uppercase tracking-wider text-muted">
+            Garment Photo Style
+          </span>
+          <div className="mt-2 grid grid-cols-3 gap-2">
+            {[
+              { value: 'auto', label: 'Auto Detect' },
+              { value: 'flat-lay', label: 'Flat-Lay' },
+              { value: 'model', label: 'Model-Worn' },
+            ].map((opt) => {
+              const active = garmentPhotoType === opt.value
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  disabled={isUploading}
+                  onClick={() => setGarmentPhotoType(opt.value)}
+                  className={`rounded-xl border px-3 py-2 text-xs font-semibold transition-all duration-200 ${
+                    active
+                      ? 'border-emerald-500 bg-emerald-500/10 text-emerald-800 ring-1 ring-emerald-500/30'
+                      : 'border-border-light bg-surface text-ink hover:border-ink/30'
+                  }`}
+                >
+                  {opt.label}
                 </button>
               )
             })}

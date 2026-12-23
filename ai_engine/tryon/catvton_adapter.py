@@ -186,22 +186,45 @@ def repaint_result(
     generated: Image.Image,
     person_image: Image.Image,
     mask_image: Image.Image,
+    *,
+    feather_px: float = 0.0,
 ) -> Image.Image:
-    """Match official CatVTON repaint_result blending outside the agnostic mask."""
+    """Blend generated pixels inside the agnostic mask while strictly preserving outside pixels.
+
+    When ``feather_px > 0``, softening is constrained inside the binary mask perimeter
+    (``min(blurred, binary_mask)``) so non-target body/clothing pixels never bleed outward.
+    """
     gen_np = np.array(generated.convert("RGB"), dtype=np.float32)
     per_np = np.array(person_image.convert("RGB"), dtype=np.float32)
-    mask_np = np.array(mask_image.convert("L"), dtype=np.float32)[..., None] / 255.0
-    blended = gen_np * mask_np + per_np * (1.0 - mask_np)
+    mask_np = np.array(mask_image.convert("L"), dtype=np.float32) / 255.0
+    if feather_px > 0.0:
+        import cv2
+
+        k = max(3, int(round(feather_px * 2.0)) | 1)
+        blurred = cv2.GaussianBlur(mask_np, (k, k), sigmaX=max(0.5, feather_px * 0.5))
+        mask_np = np.minimum(blurred, mask_np)
+    alpha = mask_np[..., None]
+    blended = gen_np * alpha + per_np * (1.0 - alpha)
     return Image.fromarray(np.clip(np.round(blended), 0, 255).astype(np.uint8))
 
 
-def _compute_vae_encodings(image: torch.Tensor, vae: torch.nn.Module) -> torch.Tensor:
+def _compute_vae_encodings(
+    image: torch.Tensor,
+    vae: torch.nn.Module,
+    *,
+    generator: torch.Generator | None = None,
+) -> torch.Tensor:
     """Encode pixel tensor in [-1, 1] into scaled VAE latents matching official utils.py."""
     pixel_values = image.to(memory_format=torch.contiguous_format).to(
         device=vae.device, dtype=vae.dtype
     )
     with torch.no_grad():
-        latents = vae.encode(pixel_values).latent_dist.sample()
+        dist = vae.encode(pixel_values).latent_dist
+        sample_params = inspect.signature(dist.sample).parameters
+        if generator is not None and "generator" in sample_params:
+            latents = dist.sample(generator=generator)
+        else:
+            latents = dist.sample()
     return latents * float(vae.config.scaling_factor)
 
 
@@ -510,15 +533,20 @@ class CatVTONLocalAdapter(VTONModelAdapter):
                 masked_person_t = person_t * (mask_t < 0.5)
 
                 # --- Stage A: VAE Encode (FP32) ---
+                vae_generator = (
+                    torch.Generator(device=device.type).manual_seed(int(request.seed))
+                    if request.seed is not None
+                    else None
+                )
                 t_vae_enc = time.perf_counter()
                 self.vae.to(device, dtype=vae_dtype)
                 with torch.inference_mode():
-                    masked_latent = _compute_vae_encodings(masked_person_t, self.vae).to(
-                        dtype=unet_dtype
-                    )
-                    condition_latent = _compute_vae_encodings(garment_t, self.vae).to(
-                        dtype=unet_dtype
-                    )
+                    masked_latent = _compute_vae_encodings(
+                        masked_person_t, self.vae, generator=vae_generator
+                    ).to(dtype=unet_dtype)
+                    condition_latent = _compute_vae_encodings(
+                        garment_t, self.vae, generator=vae_generator
+                    ).to(dtype=unet_dtype)
                 if device.type == "mps":
                     torch.mps.synchronize()
                 _track_mps_peak()
@@ -712,7 +740,9 @@ class CatVTONLocalAdapter(VTONModelAdapter):
                 vae_decode_ms = round((time.perf_counter() - t_vae_dec) * 1000.0, 2)
 
                 if request.repaint:
-                    final_pil = repaint_result(generated_pil, person_cropped, mask_cropped)
+                    final_pil = repaint_result(
+                        generated_pil, person_cropped, mask_cropped, feather_px=3.5
+                    )
                 else:
                     final_pil = generated_pil
 
@@ -757,6 +787,9 @@ class CatVTONLocalAdapter(VTONModelAdapter):
                     "garment_category": request.garment_category,
                     "num_inference_steps": request.num_inference_steps,
                     "guidance_scale": request.guidance_scale,
+                    "eta": request.eta,
+                    "seed": request.seed,
+                    "repaint_feather_px": 3.5 if request.repaint else 0.0,
                     "sequential_cfg": self.config.sequential_cfg,
                     "query_chunked_attention": self.config.use_query_chunked_attention,
                     "query_chunk_size": self.config.query_chunk_size,
